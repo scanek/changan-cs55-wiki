@@ -41,7 +41,13 @@ import {
   ArrowLeft,
   Camera
 } from 'lucide-react';
-import { FuseBox, FuseItem, SchemeItem } from '../types';
+import { FuseBox, FuseItem, SchemeItem, VehicleSpecItem } from '../types';
+import {
+  normalizeCodeText,
+  normalizeSearchText,
+  prepareQuery,
+  scorePreparedMatch,
+} from '../utils/smartSearch';
 import { getAssetUrl } from '../utils/assets';
 import { CHANGAN_CS55_PLUS_FUSE_BOXES } from '../data/fuseBoxesData';
 import { DTC_CODES_DATABASE, SYSTEM_GLOSSARY } from '../data/dtcCodesData';
@@ -62,12 +68,16 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
   // Brand check: Changan or UNI
   const isChangan = true;
 
+  // GLOBAL SEARCH STATE
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+
   // FUSE BOX STATE
   const [activeBoxId, setActiveBoxId] = useState<string>('cabin_p01');
   const [fuseSearchQuery, setFuseSearchQuery] = useState<string>('');
+  const [fuseSearchScope, setFuseSearchScope] = useState<'all' | 'current'>('all');
   const [selectedPowerType, setSelectedPowerType] = useState<string>('all');
   const [activePreset, setActivePreset] = useState<string>('all');
-  const [viewingSchemeImage, setViewingSchemeImage] = useState<string | null>(null);
+  const [viewingSchemeBox, setViewingSchemeBox] = useState<{ id: string; title: string; image: string } | null>(null);
 
   // ATLAS SCHEMES STATE
   const [atlasSearchQuery, setAtlasSearchQuery] = useState<string>('');
@@ -104,47 +114,152 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
     );
   }, [activeBoxId]);
 
+  // Pre-indexed data sources for instant, stem/synonym-aware search
+  const indexedFuses = useMemo(() => {
+    return CHANGAN_CS55_PLUS_FUSE_BOXES.flatMap((box) =>
+      box.items.map((fuse) => {
+        const typeWords =
+          fuse.type === 'relay'
+            ? 'реле relay'
+            : fuse.type === 'terminal'
+            ? 'клемма ввод контакт'
+            : fuse.type === 'maxi'
+            ? 'предохранитель пред плавкая вставка силовой макси maxi fuse'
+            : 'предохранитель пред плавкая вставка fuse';
+        const powerWords =
+          fuse.powerType === 'battery'
+            ? 'bat+ b+ акб постоянное питание 12v'
+            : fuse.powerType === 'acc'
+            ? 'acc аксессуары'
+            : fuse.powerType === 'ignition'
+            ? 'ign ig1 ig2 зажигание'
+            : '';
+        return {
+          fuse,
+          box,
+          primaryNorm: normalizeSearchText(`${fuse.code} ${fuse.name}`),
+          secondaryNorm: normalizeSearchText(
+            `${fuse.description || ''} ${fuse.notes || ''} ${fuse.rating || ''} ${typeWords} ${powerWords} ${box.code} ${box.title}`
+          ),
+          codeNorm: normalizeCodeText(fuse.code),
+        };
+      })
+    );
+  }, []);
+
+  const indexedSchemes = useMemo(() => {
+    return SCHEMES_CATALOG.map((scheme) => ({
+      scheme,
+      primaryNorm: normalizeSearchText(`${scheme.title} ${scheme.section}`),
+      secondaryNorm: normalizeSearchText(`${scheme.categoryTitle} ${scheme.originalFile}`),
+      codeNorm: normalizeCodeText(`${scheme.title} ${scheme.originalFile}`),
+    }));
+  }, []);
+
+  const indexedProcedures = useMemo(() => {
+    return SERVICE_PROCEDURES.map((proc) => ({
+      proc,
+      primaryNorm: normalizeSearchText(`${proc.title} ${proc.system}`),
+      secondaryNorm: normalizeSearchText(
+        `${proc.description} ${proc.prerequisites.join(' ')} ${proc.steps.map((s) => s.text).join(' ')} ${(proc.warnings || []).join(' ')}`
+      ),
+    }));
+  }, []);
+
+  const indexedManual = useMemo(() => {
+    return MANUAL_SECTIONS.map((sec) => ({
+      sec,
+      primaryNorm: normalizeSearchText(`Глава ${sec.chapterNumber} ${sec.chapterTitle}`),
+      secondaryNorm: normalizeSearchText(
+        `${sec.description} ${sec.subsections.map((sub) => sub.title).join(' ')}`
+      ),
+    }));
+  }, []);
+
+  const indexedDtc = useMemo(() => {
+    return DTC_CODES_DATABASE.map((item) => ({
+      item,
+      primaryNorm: normalizeSearchText(item.desc),
+      secondaryNorm: normalizeSearchText(`${item.system} ${item.category}`),
+      codeNorm: normalizeCodeText(item.code),
+    }));
+  }, []);
+
+  const indexedGlossary = useMemo(() => {
+    return SYSTEM_GLOSSARY.map((item) => ({
+      item,
+      primaryNorm: normalizeSearchText(item.abbrev),
+      secondaryNorm: normalizeSearchText(item.desc),
+      codeNorm: normalizeCodeText(item.abbrev),
+    }));
+  }, []);
+
+  const indexedSpecs = useMemo(() => {
+    return CHANGAN_CS55_PLUS_SPECS.flatMap((cat) =>
+      cat.specs.map((spec) => ({
+        spec,
+        catId: cat.id,
+        catTitle: cat.title,
+        primaryNorm: normalizeSearchText(`${spec.name} ${spec.value}`),
+        secondaryNorm: normalizeSearchText(`${spec.standardOrSpec || ''} ${spec.notes || ''} ${cat.title}`),
+      }))
+    );
+  }, []);
+
+  const indexedArticles = useMemo(() => {
+    return ARTICLES_DATABASE.map((article) => ({
+      article,
+      primaryNorm: normalizeSearchText(`${article.title} ${article.tags.join(' ')}`),
+      secondaryNorm: normalizeSearchText(`${article.excerpt} ${article.categoryTitle} ${article.content}`),
+    }));
+  }, []);
+
   // Quick preset filter buttons for fuses
   const quickPresets = [
     { id: 'all', label: 'Все цепи', icon: SlidersHorizontal },
     { id: 'preset_dashcam', label: '📹 Регистратор (ACC + B+)', filter: (item: FuseItem) => ['DF30', 'DF31', 'DF10', 'DF13', 'DF27'].includes(item.code) },
-    { id: 'preset_lighter', label: '🔌 Розетки и USB', filter: (item: FuseItem) => ['DF31', 'DF32', 'DF30'].includes(item.code) || item.name.toLowerCase().includes('розет') || item.name.toLowerCase().includes('usb') },
-    { id: 'preset_heat', label: '🔥 Обогревы', filter: (item: FuseItem) => item.category === 'climate' && (item.name.toLowerCase().includes('обогрев') || item.name.toLowerCase().includes('подогрев')) },
+    { id: 'preset_lighter', label: '🔌 Розетки и USB', filter: (item: FuseItem) => ['DF31', 'DF32', 'DF30'].includes(item.code) || item.name.toLowerCase().includes('розет') || item.name.toLowerCase().includes('usb') || (item.description?.toLowerCase().includes('прикуривател') ?? false) },
+    { id: 'preset_heat', label: '🔥 Обогревы', filter: (item: FuseItem) => item.category === 'climate' && (item.name.toLowerCase().includes('обогрев') || item.name.toLowerCase().includes('подогрев') || (item.description?.toLowerCase().includes('обогрев') ?? false)) },
     { id: 'preset_lights', label: '💡 Свет и фары', filter: (item: FuseItem) => item.category === 'lighting' || item.name.toLowerCase().includes('фар') || item.name.toLowerCase().includes('свет') },
-    { id: 'preset_wipers', label: '🌧️ Дворники', filter: (item: FuseItem) => item.name.toLowerCase().includes('стеклоочистител') || item.name.toLowerCase().includes('дворник') },
+    { id: 'preset_wipers', label: '🌧️ Дворники', filter: (item: FuseItem) => item.name.toLowerCase().includes('стеклоочистител') || item.name.toLowerCase().includes('дворник') || (item.description?.toLowerCase().includes('стеклоочистител') ?? false) || (item.description?.toLowerCase().includes('омывател') ?? false) },
     { id: 'preset_engine', label: '⚙️ ДВС и КПП', filter: (item: FuseItem) => item.category === 'powertrain' },
     { id: 'preset_obd', label: '🔍 Разъем OBD2', filter: (item: FuseItem) => item.code === 'DF02' || item.name.toLowerCase().includes('obd') || item.name.toLowerCase().includes('диагност') },
   ];
 
-  // Filtered fuses
+  const isFilteringFuses = Boolean(fuseSearchQuery.trim()) || activePreset !== 'all' || selectedPowerType !== 'all';
+  const searchAllBoxes = isFilteringFuses && fuseSearchScope === 'all';
+
+  // Filtered fuses (searches all 3 fuse boxes when searching/filtering unless narrowed to current box)
   const filteredFuses = useMemo(() => {
-    let list = currentBox.items;
+    let entries = searchAllBoxes
+      ? indexedFuses
+      : indexedFuses.filter((e) => e.box.id === activeBoxId);
 
     if (activePreset !== 'all') {
       const presetObj = quickPresets.find((p) => p.id === activePreset);
       if (presetObj && presetObj.filter) {
-        list = list.filter(presetObj.filter);
+        entries = entries.filter((e) => presetObj.filter!(e.fuse));
       }
     }
 
     if (selectedPowerType !== 'all') {
-      list = list.filter((item) => item.powerType === selectedPowerType);
+      entries = entries.filter((e) => e.fuse.powerType === selectedPowerType);
     }
 
-    if (fuseSearchQuery.trim()) {
-      const q = fuseSearchQuery.toLowerCase().trim();
-      list = list.filter(
-        (item) =>
-          item.code.toLowerCase().includes(q) ||
-          item.name.toLowerCase().includes(q) ||
-          (item.description && item.description.toLowerCase().includes(q)) ||
-          (item.notes && item.notes.toLowerCase().includes(q)) ||
-          (item.rating && item.rating.toLowerCase().includes(q))
-      );
+    const pq = prepareQuery(fuseSearchQuery);
+    if (pq) {
+      return entries
+        .map((e) => ({
+          entry: e,
+          score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => ({ fuse: x.entry.fuse, box: x.entry.box }));
     }
 
-    return list;
-  }, [currentBox, activePreset, selectedPowerType, fuseSearchQuery]);
+    return entries.map((e) => ({ fuse: e.fuse, box: e.box }));
+  }, [indexedFuses, activeBoxId, searchAllBoxes, activePreset, selectedPowerType, fuseSearchQuery]);
 
   // ATLAS CATEGORIES
   const atlasCategories = [
@@ -160,110 +275,141 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
   ];
 
   // Filtered Atlas Schemes
-  const filteredSchemes = useMemo(() => {
-    let list = SCHEMES_CATALOG;
+  const { filteredSchemes, allCatSchemesMatchCount } = useMemo(() => {
+    const pq = prepareQuery(atlasSearchQuery);
+    let allMatched = indexedSchemes;
 
-    if (selectedAtlasCat !== 'all') {
-      list = list.filter((s) => s.category === selectedAtlasCat);
+    if (pq) {
+      allMatched = indexedSchemes
+        .map((e) => ({
+          ...e,
+          score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score);
     }
 
-    if (atlasSearchQuery.trim()) {
-      const q = atlasSearchQuery.toLowerCase().trim();
-      list = list.filter(
-        (s) =>
-          s.title.toLowerCase().includes(q) ||
-          s.section.toLowerCase().includes(q) ||
-          s.originalFile.toLowerCase().includes(q)
-      );
-    }
+    const catFiltered =
+      selectedAtlasCat !== 'all'
+        ? allMatched.filter((e) => e.scheme.category === selectedAtlasCat)
+        : allMatched;
 
-    return list;
-  }, [selectedAtlasCat, atlasSearchQuery]);
+    return {
+      filteredSchemes: catFiltered.map((e) => e.scheme),
+      allCatSchemesMatchCount: allMatched.length,
+    };
+  }, [indexedSchemes, selectedAtlasCat, atlasSearchQuery]);
 
   // Filtered Procedures
   const filteredProcedures = useMemo(() => {
-    if (!procSearchQuery.trim()) return SERVICE_PROCEDURES;
-    const q = procSearchQuery.toLowerCase().trim();
-    return SERVICE_PROCEDURES.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        p.system.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q)
-    );
-  }, [procSearchQuery]);
+    const pq = prepareQuery(procSearchQuery);
+    if (!pq) return SERVICE_PROCEDURES;
+    return indexedProcedures
+      .map((e) => ({
+        proc: e.proc,
+        score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.proc);
+  }, [indexedProcedures, procSearchQuery]);
 
-  const activeProcedure: ServiceProcedure = useMemo(() => {
+  const activeProcedure: ServiceProcedure | null = useMemo(() => {
+    if (procSearchQuery.trim()) {
+      return (
+        filteredProcedures.find((p) => p.id === selectedProcId) ||
+        filteredProcedures[0] ||
+        null
+      );
+    }
     return SERVICE_PROCEDURES.find((p) => p.id === selectedProcId) || SERVICE_PROCEDURES[0];
-  }, [selectedProcId]);
+  }, [selectedProcId, filteredProcedures, procSearchQuery]);
 
   // Filtered Manual Sections
   const filteredManualSections = useMemo(() => {
-    if (!manualSearchQuery.trim()) return MANUAL_SECTIONS;
-    const q = manualSearchQuery.toLowerCase().trim();
-    return MANUAL_SECTIONS.filter(
-      (sec) =>
-        sec.chapterTitle.toLowerCase().includes(q) ||
-        sec.description.toLowerCase().includes(q) ||
-        sec.subsections.some((sub) => sub.title.toLowerCase().includes(q))
-    );
-  }, [manualSearchQuery]);
+    const pq = prepareQuery(manualSearchQuery);
+    if (!pq) return MANUAL_SECTIONS;
+    return indexedManual
+      .map((e) => ({
+        sec: e.sec,
+        score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.sec);
+  }, [indexedManual, manualSearchQuery]);
 
   // Filtered DTC codes
   const filteredDtcCodes = useMemo(() => {
-    let list = DTC_CODES_DATABASE;
+    let list = indexedDtc;
 
     if (selectedDtcCategory !== 'all') {
-      list = list.filter((c) => c.category === selectedDtcCategory);
+      list = list.filter((e) => e.item.category === selectedDtcCategory);
     }
 
     if (dtcScopeFilter === 'standard') {
-      list = list.filter((c) => c.isGeneric);
+      list = list.filter((e) => e.item.isGeneric);
     } else if (dtcScopeFilter === 'changan') {
-      list = list.filter((c) => !c.isGeneric || c.code.length > 5);
+      list = list.filter((e) => !e.item.isGeneric || e.item.code.length > 5);
     }
 
-    if (dtcSearchQuery.trim()) {
-      const q = dtcSearchQuery.toUpperCase().trim();
-      const qLower = dtcSearchQuery.toLowerCase().trim();
-      list = list.filter(
-        (c) =>
-          c.code.toUpperCase().includes(q) ||
-          c.desc.toLowerCase().includes(qLower) ||
-          c.system.toLowerCase().includes(qLower)
-      );
+    const pq = prepareQuery(dtcSearchQuery);
+    if (pq) {
+      return list
+        .map((e) => ({
+          item: e.item,
+          score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.item);
     }
 
-    return list;
-  }, [selectedDtcCategory, dtcScopeFilter, dtcSearchQuery]);
+    return list.map((e) => e.item);
+  }, [indexedDtc, selectedDtcCategory, dtcScopeFilter, dtcSearchQuery]);
 
   // Filtered Glossary
   const filteredGlossary = useMemo(() => {
-    if (!glossarySearchQuery.trim()) return SYSTEM_GLOSSARY;
-    const q = glossarySearchQuery.toLowerCase().trim();
-    return SYSTEM_GLOSSARY.filter(
-      (g) => g.abbrev.toLowerCase().includes(q) || g.desc.toLowerCase().includes(q)
-    );
-  }, [glossarySearchQuery]);
+    const pq = prepareQuery(glossarySearchQuery);
+    if (!pq) return SYSTEM_GLOSSARY;
+    return indexedGlossary
+      .map((e) => ({
+        item: e.item,
+        score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.item);
+  }, [indexedGlossary, glossarySearchQuery]);
 
-  // Filtered Specs
+  // Filtered Specs (searches across ALL categories when query is entered)
   const currentSpecCategory = useMemo(() => {
     return CHANGAN_CS55_PLUS_SPECS.find((c) => c.id === activeSpecCategory) || CHANGAN_CS55_PLUS_SPECS[0];
   }, [activeSpecCategory]);
 
-  const filteredSpecs = useMemo(() => {
-    let list = currentSpecCategory.specs;
-    if (specSearchQuery.trim()) {
-      const q = specSearchQuery.toLowerCase().trim();
-      list = list.filter(
-        (s) =>
-          s.name.toLowerCase().includes(q) ||
-          s.value.toLowerCase().includes(q) ||
-          (s.standardOrSpec && s.standardOrSpec.toLowerCase().includes(q)) ||
-          (s.notes && s.notes.toLowerCase().includes(q))
-      );
+  const isSearchingSpecs = Boolean(specSearchQuery.trim());
+
+  const filteredSpecs = useMemo((): { spec: VehicleSpecItem; catId: string; catTitle: string }[] => {
+    const pq = prepareQuery(specSearchQuery);
+    if (pq) {
+      return indexedSpecs
+        .map((e) => ({
+          entry: e,
+          score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => ({
+          spec: x.entry.spec,
+          catId: x.entry.catId,
+          catTitle: x.entry.catTitle,
+        }));
     }
-    return list;
-  }, [currentSpecCategory, specSearchQuery]);
+
+    return indexedSpecs
+      .filter((e) => e.catId === activeSpecCategory)
+      .map((e) => ({ spec: e.spec, catId: e.catId, catTitle: e.catTitle }));
+  }, [indexedSpecs, activeSpecCategory, specSearchQuery]);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -287,22 +433,102 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
   ];
 
   const filteredArticles = useMemo(() => {
-    let list = ARTICLES_DATABASE;
+    let list = indexedArticles;
     if (selectedArticleCategory !== 'all') {
-      list = list.filter((a) => a.category === selectedArticleCategory);
+      list = list.filter((e) => e.article.category === selectedArticleCategory);
     }
-    if (articleSearchQuery.trim()) {
-      const q = articleSearchQuery.toLowerCase().trim();
-      list = list.filter(
-        (a) =>
-          a.title.toLowerCase().includes(q) ||
-          a.excerpt.toLowerCase().includes(q) ||
-          a.tags.some((t) => t.toLowerCase().includes(q)) ||
-          a.content.toLowerCase().includes(q)
-      );
+    const pq = prepareQuery(articleSearchQuery);
+    if (pq) {
+      return list
+        .map((e) => ({
+          article: e.article,
+          score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.article);
     }
-    return list;
-  }, [selectedArticleCategory, articleSearchQuery]);
+    return list.map((e) => e.article);
+  }, [indexedArticles, selectedArticleCategory, articleSearchQuery]);
+
+  // GLOBAL UNIFIED SEARCH ACROSS ENTIRE WIKI
+  const globalSearchResults = useMemo(() => {
+    if (globalSearchQuery.trim().length < 2) return null;
+    const pq = prepareQuery(globalSearchQuery);
+    if (!pq) return null;
+
+    const fuses = indexedFuses
+      .map((e) => ({ fuse: e.fuse, box: e.box, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const articles = indexedArticles
+      .map((e) => ({ article: e.article, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const procedures = indexedProcedures
+      .map((e) => ({ proc: e.proc, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const specs = indexedSpecs
+      .map((e) => ({ spec: e.spec, catId: e.catId, catTitle: e.catTitle, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const schemes = indexedSchemes
+      .map((e) => ({ scheme: e.scheme, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const dtc = indexedDtc
+      .map((e) => ({ item: e.item, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const manual = indexedManual
+      .map((e) => ({ sec: e.sec, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const glossary = indexedGlossary
+      .map((e) => ({ item: e.item, score: scorePreparedMatch(pq, e.primaryNorm, e.secondaryNorm, e.codeNorm) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    const totalCount =
+      fuses.length +
+      articles.length +
+      procedures.length +
+      specs.length +
+      schemes.length +
+      dtc.length +
+      manual.length +
+      glossary.length;
+
+    return {
+      fuses,
+      articles,
+      procedures,
+      specs,
+      schemes,
+      dtc,
+      manual,
+      glossary,
+      totalCount,
+    };
+  }, [
+    globalSearchQuery,
+    indexedFuses,
+    indexedArticles,
+    indexedProcedures,
+    indexedSpecs,
+    indexedSchemes,
+    indexedDtc,
+    indexedManual,
+    indexedGlossary,
+  ]);
 
   const activeArticle = useMemo(() => {
     if (!readingArticleId) return null;
@@ -345,6 +571,412 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
 
   return (
     <div className="space-y-6">
+      {/* Unified Global Search Bar across the entire Wiki */}
+      <div className="relative">
+        <div className="relative">
+          <input
+            type="text"
+            value={globalSearchQuery}
+            onChange={(e) => setGlobalSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setGlobalSearchQuery('');
+            }}
+            placeholder="Сквозной поиск по всей базе (предохранитель обогрева лобового стекла, сход-развал, P0300, адаптация 7DCT, Launch)..."
+            className="w-full bg-white dark:bg-dark-850 border-2 border-slate-200 dark:border-dark-750 focus:border-brand-500 rounded-2xl pl-11 pr-10 py-3 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 shadow-sm transition outline-none"
+          />
+          <Search className="w-4 h-4 sm:w-5 sm:h-5 text-brand-500 absolute left-3.5 top-3 sm:top-3" />
+          {globalSearchQuery && (
+            <button
+              type="button"
+              onClick={() => setGlobalSearchQuery('')}
+              className="absolute right-3 top-2.5 sm:top-3 text-slate-400 hover:text-slate-700 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-dark-750 transition"
+              title="Очистить поиск (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Global Search Instant Results Panel */}
+        {globalSearchResults && (
+          <div className="mt-2 bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-700 rounded-2xl p-4 sm:p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-dark-750 pb-2.5">
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                По запросу <strong className="text-slate-900 dark:text-white">«{globalSearchQuery.trim()}»</strong> найдено совпадений:{' '}
+                <strong className="text-brand-600 dark:text-brand-400">{globalSearchResults.totalCount}</strong>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGlobalSearchQuery('')}
+                className="text-xs font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-dark-750 transition"
+              >
+                Закрыть
+              </button>
+            </div>
+
+            {globalSearchResults.totalCount === 0 ? (
+              <div className="py-6 text-center space-y-1.5">
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                  Ничего не найдено
+                </p>
+                <p className="text-xs text-slate-400">
+                  Попробуйте упростить запрос или указать код ошибки / предохранителя (например: SB03, DF31, P0300, сход-развал)
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[65vh] overflow-y-auto pr-1">
+                {globalSearchResults.fuses.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-amber-600 dark:text-amber-400">
+                      <span className="flex items-center space-x-1.5">
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>Предохранители и реле ({globalSearchResults.fuses.length})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('fuses');
+                          setFuseSearchScope('all');
+                          setActivePreset('all');
+                          setSelectedPowerType('all');
+                          setFuseSearchQuery(globalSearchQuery.trim());
+                          setGlobalSearchQuery('');
+                        }}
+                        className="text-[11px] text-brand-500 hover:underline"
+                      >
+                        Показать все →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.fuses.slice(0, 6).map(({ fuse, box }) => (
+                        <button
+                          key={`gs_fuse_${box.id}_${fuse.code}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('fuses');
+                            setActiveBoxId(box.id);
+                            setFuseSearchScope('all');
+                            setActivePreset('all');
+                            setSelectedPowerType('all');
+                            setFuseSearchQuery(fuse.code);
+                            setGlobalSearchQuery('');
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-brand-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
+                              <span className="font-mono font-black text-xs px-1.5 py-0.5 rounded bg-slate-900 text-white dark:bg-white dark:text-slate-900">
+                                {fuse.code}
+                              </span>
+                              {fuse.rating && (
+                                <span className="font-mono text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                  {fuse.rating}
+                                </span>
+                              )}
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                                {box.code}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 line-clamp-1">
+                              {fuse.name}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0 mt-1" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalSearchResults.articles.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-rose-600 dark:text-rose-400">
+                      <span className="flex items-center space-x-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Статьи и DIY ({globalSearchResults.articles.length})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('articles');
+                          setSelectedArticleCategory('all');
+                          setArticleSearchQuery(globalSearchQuery.trim());
+                          setReadingArticleId(null);
+                          setGlobalSearchQuery('');
+                        }}
+                        className="text-[11px] text-brand-500 hover:underline"
+                      >
+                        Все в разделе →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.articles.slice(0, 4).map(({ article }) => (
+                        <button
+                          key={`gs_art_${article.id}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('articles');
+                            setReadingArticleId(article.id);
+                            setGlobalSearchQuery('');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-brand-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold text-brand-600 dark:text-brand-400 block">
+                              {article.categoryTitle}
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 line-clamp-2">
+                              {article.title}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalSearchResults.specs.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-cyan-600 dark:text-cyan-400">
+                      <span className="flex items-center space-x-1.5">
+                        <Droplets className="w-3.5 h-3.5" />
+                        <span>Спецификации и ТО ({globalSearchResults.specs.length})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('specs');
+                          setSpecSearchQuery(globalSearchQuery.trim());
+                          setGlobalSearchQuery('');
+                        }}
+                        className="text-[11px] text-brand-500 hover:underline"
+                      >
+                        Показать все →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.specs.slice(0, 4).map(({ spec, catId, catTitle }, i) => (
+                        <button
+                          key={`gs_spec_${catId}_${i}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('specs');
+                            setActiveSpecCategory(catId);
+                            setSpecSearchQuery(globalSearchQuery.trim());
+                            setGlobalSearchQuery('');
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-cyan-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 block">
+                              {catTitle}
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
+                              {spec.name}: <span className="text-slate-600 dark:text-slate-300 font-semibold">{spec.value}</span>
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalSearchResults.procedures.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                      <span className="flex items-center space-x-1.5">
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>Калибровки ({globalSearchResults.procedures.length})</span>
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.procedures.slice(0, 4).map(({ proc }) => (
+                        <button
+                          key={`gs_proc_${proc.id}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('procedures');
+                            setSelectedProcId(proc.id);
+                            setProcSearchQuery('');
+                            setGlobalSearchQuery('');
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-emerald-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">
+                              {proc.system}
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
+                              {proc.title}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalSearchResults.schemes.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                      <span className="flex items-center space-x-1.5">
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Атлас электросхем ({globalSearchResults.schemes.length})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('atlas');
+                          setSelectedAtlasCat('all');
+                          setAtlasSearchQuery(globalSearchQuery.trim());
+                          setGlobalSearchQuery('');
+                        }}
+                        className="text-[11px] text-brand-500 hover:underline"
+                      >
+                        Показать все →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.schemes.slice(0, 4).map(({ scheme }) => (
+                        <button
+                          key={`gs_sch_${scheme.id}`}
+                          type="button"
+                          onClick={() => {
+                            setActiveModalScheme(scheme);
+                            setZoomLevel(1);
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-indigo-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 block">
+                              {scheme.categoryTitle}
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
+                              {scheme.title}
+                            </p>
+                          </div>
+                          <Maximize2 className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {globalSearchResults.dtc.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-amber-600 dark:text-amber-400">
+                      <span className="flex items-center space-x-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Коды ошибок DTC ({globalSearchResults.dtc.length})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubTab('dtc');
+                          setSelectedDtcCategory('all');
+                          setDtcScopeFilter('all');
+                          setDtcSearchQuery(globalSearchQuery.trim());
+                          setGlobalSearchQuery('');
+                        }}
+                        className="text-[11px] text-brand-500 hover:underline"
+                      >
+                        Открыть в сканере →
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {globalSearchResults.dtc.slice(0, 4).map(({ item }) => (
+                        <button
+                          key={`gs_dtc_${item.code}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('dtc');
+                            setSelectedDtcCategory('all');
+                            setDtcScopeFilter('all');
+                            setDtcSearchQuery(item.code);
+                            setGlobalSearchQuery('');
+                          }}
+                          className="w-full text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-amber-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-black text-xs text-slate-900 dark:text-white mr-2">
+                              {item.code}
+                            </span>
+                            <span className="text-[10px] text-slate-500">{item.system}</span>
+                            <p className="text-xs text-slate-700 dark:text-slate-300 line-clamp-1 mt-0.5">
+                              {item.desc}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0 mt-1" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(globalSearchResults.manual.length > 0 || globalSearchResults.glossary.length > 0) && (
+                  <div className="space-y-2 md:col-span-2">
+                    <div className="flex items-center space-x-1.5 text-xs font-bold text-sky-600 dark:text-sky-400">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Мануал ТО и словарь систем</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {globalSearchResults.manual.slice(0, 3).map(({ sec }) => (
+                        <button
+                          key={`gs_man_${sec.id}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('manual');
+                            setManualSearchQuery(globalSearchQuery.trim());
+                            setGlobalSearchQuery('');
+                          }}
+                          className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-sky-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-mono font-bold text-sky-600 dark:text-sky-400 block">
+                              Мануал • Глава {sec.chapterNumber} (стр. {sec.page})
+                            </span>
+                            <p className="text-xs font-bold text-slate-800 dark:text-slate-200 line-clamp-1">
+                              {sec.chapterTitle}
+                            </p>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                      {globalSearchResults.glossary.slice(0, 3).map(({ item }) => (
+                        <button
+                          key={`gs_gl_${item.abbrev}`}
+                          type="button"
+                          onClick={() => {
+                            setSubTab('glossary');
+                            setGlossarySearchQuery(item.abbrev);
+                            setGlobalSearchQuery('');
+                          }}
+                          className="text-left p-2.5 rounded-xl bg-slate-50 dark:bg-dark-800 hover:bg-purple-50 dark:hover:bg-dark-750 border border-slate-200/80 dark:border-dark-700 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono text-xs font-black text-purple-600 dark:text-purple-400 mr-2">
+                              {item.abbrev}
+                            </span>
+                            <span className="text-xs text-slate-700 dark:text-slate-300 line-clamp-1">
+                              {item.desc}
+                            </span>
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Top Knowledge Sub-navigation Bar */}
       <div className="flex items-center justify-between flex-wrap gap-3 pb-2 border-b border-slate-200 dark:border-dark-750">
         <div className="flex lg:grid lg:grid-cols-4 xl:grid-cols-8 items-center lg:items-stretch gap-1.5 sm:gap-2 py-1 w-full overflow-x-auto lg:overflow-visible scrollbar-none">
@@ -552,7 +1184,11 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                     <button
                       type="button"
                       onClick={() => {
-                        setViewingSchemeImage(currentBox.image || null);
+                        setViewingSchemeBox({
+                          id: currentBox.id,
+                          title: currentBox.title,
+                          image: currentBox.image!,
+                        });
                         setZoomLevel(1);
                       }}
                       className="inline-flex items-center justify-center space-x-1.5 px-3 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition shadow-sm flex-shrink-0"
@@ -588,8 +1224,14 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                     <button
                       type="button"
                       onClick={() => {
-                        setViewingSchemeImage(currentBox.image || null);
-                        setZoomLevel(1);
+                        if (currentBox.image) {
+                          setViewingSchemeBox({
+                            id: currentBox.id,
+                            title: currentBox.title,
+                            image: currentBox.image,
+                          });
+                          setZoomLevel(1);
+                        }
                       }}
                       className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-brand-50 dark:bg-brand-950/40 hover:bg-brand-100 dark:hover:bg-brand-900/40 text-brand-600 dark:text-brand-400 text-xs font-bold transition"
                     >
@@ -600,8 +1242,14 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
 
                   <div
                     onClick={() => {
-                      setViewingSchemeImage(currentBox.image || null);
-                      setZoomLevel(1);
+                      if (currentBox.image) {
+                        setViewingSchemeBox({
+                          id: currentBox.id,
+                          title: currentBox.title,
+                          image: currentBox.image,
+                        });
+                        setZoomLevel(1);
+                      }
                     }}
                     className="relative group cursor-pointer bg-slate-900/5 dark:bg-dark-900 flex items-center justify-center p-3 sm:p-5 overflow-hidden max-h-80 select-none"
                     title="Нажмите для увеличения схемы со зумом"
@@ -628,7 +1276,7 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                       type="text"
                       value={fuseSearchQuery}
                       onChange={(e) => setFuseSearchQuery(e.target.value)}
-                      placeholder="Поиск по названию (прикуриватель, регистратор, свет...) или коду (DF31, EF01)..."
+                      placeholder="Поиск по всем 3 блокам (обогрев лобового стекла, прикуриватель, DF31, SB03, бензонасос)..."
                       className="w-full bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl pl-9 pr-9 py-2.5 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-brand-500 shadow-sm"
                     />
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -716,28 +1364,90 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
-                  <span>Найдено цепей: <strong className="text-slate-900 dark:text-white">{filteredFuses.length}</strong></span>
-                  {activePreset !== 'all' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      Найдено цепей: <strong className="text-slate-900 dark:text-white">{filteredFuses.length}</strong>
+                    </span>
+                    {isFilteringFuses && (
+                      <div className="inline-flex items-center space-x-1 bg-slate-100 dark:bg-dark-800 p-0.5 rounded-lg border border-slate-200/80 dark:border-dark-700">
+                        <button
+                          type="button"
+                          onClick={() => setFuseSearchScope('all')}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                            fuseSearchScope === 'all'
+                              ? 'bg-white dark:bg-dark-700 text-brand-600 dark:text-brand-400 shadow-sm'
+                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          Во всех 3 блоках
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFuseSearchScope('current')}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
+                            fuseSearchScope === 'current'
+                              ? 'bg-white dark:bg-dark-700 text-brand-600 dark:text-brand-400 shadow-sm'
+                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          Только {currentBox.code}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {(activePreset !== 'all' || fuseSearchQuery || selectedPowerType !== 'all') && (
                     <button
-                      onClick={() => setActivePreset('all')}
+                      type="button"
+                      onClick={() => {
+                        setActivePreset('all');
+                        setFuseSearchQuery('');
+                        setSelectedPowerType('all');
+                      }}
                       className="text-brand-500 hover:underline font-bold"
                     >
-                      Сбросить фильтр
+                      Сбросить фильтры
                     </button>
                   )}
                 </div>
 
                 {filteredFuses.length === 0 ? (
-                  <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+                  <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-3">
                     <Lightbulb className="w-8 h-8 text-slate-400 mx-auto" />
-                    <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                      Предохранители не найдены
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                        Предохранители не найдены
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Попробуйте сократить запрос (например: «обогрев лобового» или «SB03»)
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {fuseSearchScope === 'current' && (
+                        <button
+                          type="button"
+                          onClick={() => setFuseSearchScope('all')}
+                          className="px-3.5 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+                        >
+                          Искать во всех блоках
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFuseSearchQuery('');
+                          setActivePreset('all');
+                          setSelectedPowerType('all');
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-dark-750 hover:bg-slate-200 dark:hover:bg-dark-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition"
+                      >
+                        Сбросить фильтры
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {filteredFuses.map((fuse) => {
+                    {filteredFuses.map(({ fuse, box }) => {
                       let ratingBadgeBg = 'bg-slate-100 dark:bg-dark-750 text-slate-700 dark:text-slate-300';
                       if (fuse.ratingValue) {
                         if (fuse.ratingValue <= 7.5) ratingBadgeBg = 'bg-amber-900/10 text-amber-800 dark:text-amber-400 border border-amber-800/30';
@@ -751,54 +1461,87 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
 
                       return (
                         <div
-                          key={fuse.code}
+                          key={`${box.id}_${fuse.code}`}
                           className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl p-3.5 flex flex-col justify-between hover:border-slate-300 dark:hover:border-dark-700 transition shadow-sm space-y-2"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center space-x-2">
-                              <span className="font-mono font-black text-sm px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-dark-750 text-slate-900 dark:text-white border border-slate-200 dark:border-dark-700">
-                                {fuse.code}
+                          <div className="space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center space-x-2">
+                                <span className="font-mono font-black text-sm px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-dark-750 text-slate-900 dark:text-white border border-slate-200 dark:border-dark-700">
+                                  {fuse.code}
+                                </span>
+                                {fuse.rating && (
+                                  <span className={`font-mono font-bold text-xs px-2 py-0.5 rounded-lg ${ratingBadgeBg}`}>
+                                    {fuse.rating}
+                                  </span>
+                                )}
+                                {fuse.type === 'relay' && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
+                                    РЕЛЕ
+                                  </span>
+                                )}
+                              </div>
+
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap flex-shrink-0 ${
+                                  fuse.powerType === 'battery'
+                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                                    : fuse.powerType === 'acc'
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                                    : fuse.powerType === 'ignition'
+                                    ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
+                                    : 'bg-slate-100 dark:bg-dark-750 text-slate-500'
+                                }`}
+                              >
+                                {fuse.powerType === 'battery' && 'BAT+ 12V'}
+                                {fuse.powerType === 'acc' && 'ACC'}
+                                {fuse.powerType === 'ignition' && 'IGN'}
+                                {fuse.powerType === 'unknown' && 'Цепь'}
                               </span>
-                              {fuse.rating && (
-                                <span className={`font-mono font-bold text-xs px-2 py-0.5 rounded-lg ${ratingBadgeBg}`}>
-                                  {fuse.rating}
-                                </span>
-                              )}
-                              {fuse.type === 'relay' && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-                                  РЕЛЕ
-                                </span>
-                              )}
                             </div>
 
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap flex-shrink-0 ${
-                                fuse.powerType === 'battery'
-                                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                  : fuse.powerType === 'acc'
-                                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                                  : fuse.powerType === 'ignition'
-                                  ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                                  : 'bg-slate-100 dark:bg-dark-750 text-slate-500'
-                              }`}
-                            >
-                              {fuse.powerType === 'battery' && 'BAT+ 12V'}
-                              {fuse.powerType === 'acc' && 'ACC'}
-                              {fuse.powerType === 'ignition' && 'IGN'}
-                              {fuse.powerType === 'unknown' && 'Цепь'}
-                            </span>
+                            <div>
+                              <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white leading-snug">
+                                {fuse.name}
+                              </h5>
+                              {fuse.description && (
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-normal">
+                                  {fuse.description}
+                                </p>
+                              )}
+                            </div>
                           </div>
 
-                          <div>
-                            <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white leading-snug">
-                              {fuse.name}
-                            </h5>
-                            {fuse.description && (
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-normal">
-                                {fuse.description}
-                              </p>
-                            )}
-                          </div>
+                          {searchAllBoxes && (
+                            <div className="pt-2 border-t border-slate-100 dark:border-dark-750 flex items-center justify-between gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => setActiveBoxId(box.id)}
+                                className="inline-flex items-center space-x-1 text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 font-semibold transition truncate"
+                                title="Переключиться на этот блок предохранителей"
+                              >
+                                <MapPin className="w-3 h-3 text-brand-500 flex-shrink-0" />
+                                <span className="font-mono font-bold text-slate-800 dark:text-white">{box.code}</span>
+                                <span className="truncate">• {box.title}</span>
+                              </button>
+                              {box.image && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setViewingSchemeBox({
+                                      id: box.id,
+                                      title: box.title,
+                                      image: box.image!,
+                                    });
+                                    setZoomLevel(1);
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-brand-50 dark:bg-brand-950/40 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/40 font-bold flex-shrink-0 transition"
+                                >
+                                  Схема
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -951,11 +1694,34 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                 </div>
 
                 {filteredSchemes.length === 0 ? (
-                  <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+                  <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-3">
                     <Layers className="w-8 h-8 text-slate-400 mx-auto" />
                     <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
                       Схемы не найдены
                     </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {selectedAtlasCat !== 'all' && allCatSchemesMatchCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedAtlasCat('all');
+                            setAtlasLimit(36);
+                          }}
+                          className="px-3.5 py-1.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-bold transition"
+                        >
+                          Найдено {allCatSchemesMatchCount} в других категориях — показать все
+                        </button>
+                      )}
+                      {atlasSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setAtlasSearchQuery('')}
+                          className="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-dark-750 text-slate-700 dark:text-slate-300 text-xs font-bold transition"
+                        >
+                          Сбросить поиск
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
@@ -1039,110 +1805,134 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                   </div>
 
                   <div className="space-y-2">
-                    {filteredProcedures.map((proc) => {
-                      const isActive = proc.id === selectedProcId;
-                      return (
+                    {filteredProcedures.length === 0 ? (
+                      <div className="p-6 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+                        <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                          Процедуры не найдены
+                        </p>
                         <button
-                          key={proc.id}
                           type="button"
-                          onClick={() => setSelectedProcId(proc.id)}
-                          className={`w-full text-left p-3.5 rounded-2xl border transition-all flex items-start justify-between space-x-3 ${
-                            isActive
-                              ? 'bg-emerald-500/10 border-emerald-500 ring-2 ring-emerald-500/20 shadow-sm'
-                              : 'bg-white dark:bg-dark-850 border-slate-200 dark:border-dark-750 hover:border-slate-300 dark:hover:border-dark-700 shadow-sm'
-                          }`}
+                          onClick={() => setProcSearchQuery('')}
+                          className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
                         >
-                          <div className="space-y-1">
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">
-                              {proc.system}
-                            </span>
-                            <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white leading-snug">
-                              {proc.title}
-                            </h5>
-                            <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
-                              <Clock className="w-3 h-3" />
-                              <span>{proc.timeEstimate}</span>
-                            </div>
-                          </div>
-                          <ChevronRight className={`w-4 h-4 mt-1 flex-shrink-0 transition-transform ${isActive ? 'text-emerald-500 translate-x-1' : 'text-slate-400'}`} />
+                          Сбросить поиск
                         </button>
-                      );
-                    })}
+                      </div>
+                    ) : (
+                      filteredProcedures.map((proc) => {
+                        const isActive = activeProcedure?.id === proc.id;
+                        return (
+                          <button
+                            key={proc.id}
+                            type="button"
+                            onClick={() => setSelectedProcId(proc.id)}
+                            className={`w-full text-left p-3.5 rounded-2xl border transition-all flex items-start justify-between space-x-3 ${
+                              isActive
+                                ? 'bg-emerald-500/10 border-emerald-500 ring-2 ring-emerald-500/20 shadow-sm'
+                                : 'bg-white dark:bg-dark-850 border-slate-200 dark:border-dark-750 hover:border-slate-300 dark:hover:border-dark-700 shadow-sm'
+                            }`}
+                          >
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">
+                                {proc.system}
+                              </span>
+                              <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white leading-snug">
+                                {proc.title}
+                              </h5>
+                              <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                                <Clock className="w-3 h-3" />
+                                <span>{proc.timeEstimate}</span>
+                              </div>
+                            </div>
+                            <ChevronRight className={`w-4 h-4 mt-1 flex-shrink-0 transition-transform ${isActive ? 'text-emerald-500 translate-x-1' : 'text-slate-400'}`} />
+                          </button>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
 
                 {/* Right: Active Procedure Detailed Instructions */}
-                <div className="lg:col-span-8 bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-3xl p-5 sm:p-6 space-y-5 shadow-sm">
-                  <div className="border-b border-slate-200 dark:border-dark-750 pb-4 space-y-2">
-                    <div className="flex items-center space-x-2">
-                      <span className="text-xs font-black uppercase px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                        {activeProcedure.system}
-                      </span>
-                      <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center space-x-1">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{activeProcedure.timeEstimate}</span>
-                      </span>
+                {activeProcedure ? (
+                  <div className="lg:col-span-8 bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-3xl p-5 sm:p-6 space-y-5 shadow-sm">
+                    <div className="border-b border-slate-200 dark:border-dark-750 pb-4 space-y-2">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-xs font-black uppercase px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                          {activeProcedure.system}
+                        </span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center space-x-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{activeProcedure.timeEstimate}</span>
+                        </span>
+                      </div>
+                      <h3 className="font-black text-base sm:text-xl text-slate-900 dark:text-white">
+                        {activeProcedure.title}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {activeProcedure.description}
+                      </p>
                     </div>
-                    <h3 className="font-black text-base sm:text-xl text-slate-900 dark:text-white">
-                      {activeProcedure.title}
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {activeProcedure.description}
+
+                    {/* Prerequisites */}
+                    {activeProcedure.prerequisites && activeProcedure.prerequisites.length > 0 && (
+                      <div className="bg-slate-50 dark:bg-dark-750/50 border border-slate-200 dark:border-dark-700 rounded-2xl p-4 space-y-2">
+                        <h5 className="font-bold text-xs text-slate-800 dark:text-slate-200 uppercase tracking-wide flex items-center space-x-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                          <span>Обязательные предварительные условия:</span>
+                        </h5>
+                        <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400 list-disc list-inside">
+                          {activeProcedure.prerequisites.map((p, idx) => (
+                            <li key={idx} className="leading-relaxed">{p}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Step by step guide */}
+                    <div className="space-y-3">
+                      <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                        Пошаговая инструкция выполнения:
+                      </h5>
+                      <div className="space-y-2.5">
+                        {activeProcedure.steps.map((st) => (
+                          <div
+                            key={st.step}
+                            className="flex items-start space-x-3 p-3 rounded-xl bg-slate-50/70 dark:bg-dark-750/30 border border-slate-100 dark:border-dark-700/60"
+                          >
+                            <span className="w-6 h-6 rounded-full bg-emerald-500 text-white font-black text-xs flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm shadow-emerald-500/20">
+                              {st.step}
+                            </span>
+                            <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed font-medium">
+                              {st.text}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Warnings */}
+                    {activeProcedure.warnings && activeProcedure.warnings.length > 0 && (
+                      <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 space-y-1.5 text-xs text-amber-700 dark:text-amber-400">
+                        <div className="font-bold flex items-center space-x-1.5">
+                          <AlertTriangle className="w-4 h-4 text-amber-500" />
+                          <span>Важные предостережения и примечания:</span>
+                        </div>
+                        <ul className="space-y-1 list-disc list-inside pl-1 text-slate-700 dark:text-slate-300">
+                          {activeProcedure.warnings.map((w, idx) => (
+                            <li key={idx} className="leading-relaxed">{w}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="lg:col-span-8 p-10 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-3xl space-y-2">
+                    <Cpu className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                      Нет процедур по вашему запросу
                     </p>
                   </div>
-
-                  {/* Prerequisites */}
-                  {activeProcedure.prerequisites && activeProcedure.prerequisites.length > 0 && (
-                    <div className="bg-slate-50 dark:bg-dark-750/50 border border-slate-200 dark:border-dark-700 rounded-2xl p-4 space-y-2">
-                      <h5 className="font-bold text-xs text-slate-800 dark:text-slate-200 uppercase tracking-wide flex items-center space-x-1.5">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                        <span>Обязательные предварительные условия:</span>
-                      </h5>
-                      <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400 list-disc list-inside">
-                        {activeProcedure.prerequisites.map((p, idx) => (
-                          <li key={idx} className="leading-relaxed">{p}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Step by step guide */}
-                  <div className="space-y-3">
-                    <h5 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                      Пошаговая инструкция выполнения:
-                    </h5>
-                    <div className="space-y-2.5">
-                      {activeProcedure.steps.map((st) => (
-                        <div
-                          key={st.step}
-                          className="flex items-start space-x-3 p-3 rounded-xl bg-slate-50/70 dark:bg-dark-750/30 border border-slate-100 dark:border-dark-700/60"
-                        >
-                          <span className="w-6 h-6 rounded-full bg-emerald-500 text-white font-black text-xs flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm shadow-emerald-500/20">
-                            {st.step}
-                          </span>
-                          <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed font-medium">
-                            {st.text}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Warnings */}
-                  {activeProcedure.warnings && activeProcedure.warnings.length > 0 && (
-                    <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 space-y-1.5 text-xs text-amber-700 dark:text-amber-400">
-                      <div className="font-bold flex items-center space-x-1.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-500" />
-                        <span>Важные предостережения и примечания:</span>
-                      </div>
-                      <ul className="space-y-1 list-disc list-inside pl-1 text-slate-700 dark:text-slate-300">
-                        {activeProcedure.warnings.map((w, idx) => (
-                          <li key={idx} className="leading-relaxed">{w}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
             </div>
           )}
@@ -1200,6 +1990,21 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
               </div>
 
               {/* Sections Accordion / Cards Columns (eliminates height-stretch blank gaps) */}
+              {filteredManualSections.length === 0 ? (
+                <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+                  <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                    Разделы мануала не найдены
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setManualSearchQuery('')}
+                    className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                  >
+                    Сбросить поиск
+                  </button>
+                </div>
+              ) : (
               <div className="columns-1 md:columns-2 gap-4 [column-fill:_balance]">
                 {filteredManualSections.map((sec) => (
                   <div
@@ -1255,6 +2060,7 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                   </div>
                 ))}
               </div>
+              )}
             </div>
           )}
         </>
@@ -1558,7 +2364,7 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                   type="text"
                   value={specSearchQuery}
                   onChange={(e) => setSpecSearchQuery(e.target.value)}
-                  placeholder="Поиск по спецификациям (масло, свечи, давление, момент...)..."
+                  placeholder="Поиск по всем разделам (масло, свечи, давление, сход-развал, кастор, момент...)..."
                   className="w-full bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl pl-9 pr-9 py-2 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 shadow-sm"
                 />
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -1569,35 +2375,64 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {filteredSpecs.map((spec, idx) => (
-                  <div
-                    key={idx}
-                    className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl p-4 flex flex-col justify-between hover:border-cyan-500/40 transition shadow-sm space-y-3"
+              {isSearchingSpecs && (
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+                  <span>
+                    Поиск по всем категориям ТО • Найдено: <strong className="text-slate-900 dark:text-white">{filteredSpecs.length}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSpecSearchQuery('')}
+                    className="text-cyan-600 dark:text-cyan-400 hover:underline font-bold"
                   >
-                    <div className="space-y-1">
-                      <h5 className="font-bold text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wide">
-                        {spec.name}
-                      </h5>
-                      <div className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
-                        {spec.value}
+                    Сбросить поиск
+                  </button>
+                </div>
+              )}
+
+              {filteredSpecs.length === 0 ? (
+                <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+                  <Droplets className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                    Параметры не найдены
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {filteredSpecs.map(({ spec, catTitle }, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl p-4 flex flex-col justify-between hover:border-cyan-500/40 transition shadow-sm space-y-3"
+                    >
+                      <div className="space-y-1">
+                        {isSearchingSpecs && (
+                          <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-md bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 mb-1">
+                            {catTitle}
+                          </span>
+                        )}
+                        <h5 className="font-bold text-xs text-slate-500 dark:text-slate-400 uppercase tracking-wide">
+                          {spec.name}
+                        </h5>
+                        <div className="font-black text-sm sm:text-base text-slate-900 dark:text-white">
+                          {spec.value}
+                        </div>
                       </div>
+
+                      {spec.standardOrSpec && (
+                        <div className="p-2 rounded-xl bg-slate-50 dark:bg-dark-750/70 border border-slate-200/80 dark:border-dark-700 text-xs font-mono text-cyan-700 dark:text-cyan-400 font-bold">
+                          {spec.standardOrSpec}
+                        </div>
+                      )}
+
+                      {spec.notes && (
+                        <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1 border-t border-slate-100 dark:border-dark-750">
+                          {spec.notes}
+                        </p>
+                      )}
                     </div>
-
-                    {spec.standardOrSpec && (
-                      <div className="p-2 rounded-xl bg-slate-50 dark:bg-dark-750/70 border border-slate-200/80 dark:border-dark-700 text-xs font-mono text-cyan-700 dark:text-cyan-400 font-bold">
-                        {spec.standardOrSpec}
-                      </div>
-                    )}
-
-                    {spec.notes && (
-                      <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 leading-relaxed pt-1 border-t border-slate-100 dark:border-dark-750">
-                        {spec.notes}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </>
@@ -1639,21 +2474,37 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {filteredGlossary.map((item, idx) => (
-              <div
-                key={idx}
-                className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl p-3 hover:border-purple-500/40 transition shadow-sm flex items-start space-x-3"
+          {filteredGlossary.length === 0 ? (
+            <div className="p-8 text-center bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl space-y-2">
+              <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                Термины не найдены
+              </p>
+              <button
+                type="button"
+                onClick={() => setGlossarySearchQuery('')}
+                className="text-xs font-bold text-purple-600 dark:text-purple-400 hover:underline"
               >
-                <span className="font-mono font-black text-xs px-2.5 py-1 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 flex-shrink-0">
-                  {item.abbrev}
-                </span>
-                <div className="text-xs text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
-                  {item.desc}
+                Сбросить поиск
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {filteredGlossary.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl p-3 hover:border-purple-500/40 transition shadow-sm flex items-start space-x-3"
+                >
+                  <span className="font-mono font-black text-xs px-2.5 py-1 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 flex-shrink-0">
+                    {item.abbrev}
+                  </span>
+                  <div className="text-xs text-slate-800 dark:text-slate-200 font-medium leading-relaxed">
+                    {item.desc}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1913,14 +2764,14 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
       {/* ========================================================================= */}
       {/* SCHEMATIC IMAGE VIEWER MODAL (FUSES) WITH ZOOM */}
       {/* ========================================================================= */}
-      {viewingSchemeImage && (
+      {viewingSchemeBox && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90 backdrop-blur-md animate-fadeIn">
           <div className="bg-white dark:bg-dark-850 rounded-3xl border border-slate-200 dark:border-dark-700 shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200 dark:border-dark-750">
               <div className="flex items-center space-x-2">
                 <Layers className="w-4 h-4 text-brand-500" />
                 <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white line-clamp-1">
-                  Заводская схема: {currentBox.title}
+                  Заводская схема: {viewingSchemeBox.title}
                 </h3>
               </div>
 
@@ -1953,8 +2804,8 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                 <div className="h-5 w-px bg-slate-200 dark:bg-dark-700 mx-1" />
 
                 <a
-                  href={getAssetUrl(viewingSchemeImage)}
-                  download={`${currentBox.id}_scheme.jpg`}
+                  href={getAssetUrl(viewingSchemeBox.image)}
+                  download={`${viewingSchemeBox.id}_scheme.jpg`}
                   className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-dark-750 hover:bg-slate-200 dark:hover:bg-dark-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition"
                   title="Скачать схему блока"
                 >
@@ -1963,7 +2814,7 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                 </a>
 
                 <a
-                  href={getAssetUrl(viewingSchemeImage)}
+                  href={getAssetUrl(viewingSchemeBox.image)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/50 text-brand-600 dark:text-brand-400 text-xs font-bold transition"
@@ -1975,7 +2826,7 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
 
                 <button
                   type="button"
-                  onClick={() => setViewingSchemeImage(null)}
+                  onClick={() => setViewingSchemeBox(null)}
                   className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-dark-750 transition ml-1"
                 >
                   <X className="w-5 h-5" />
@@ -1989,8 +2840,8 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                 className="transition-transform duration-200 max-w-full"
               >
                 <img
-                  src={getAssetUrl(viewingSchemeImage)}
-                  alt={`Схема ${currentBox.title}`}
+                  src={getAssetUrl(viewingSchemeBox.image)}
+                  alt={`Схема ${viewingSchemeBox.title}`}
                   className="rounded-xl shadow-2xl border border-slate-200 dark:border-dark-800 object-contain max-h-[78vh]"
                 />
               </div>
