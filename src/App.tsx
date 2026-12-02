@@ -9,9 +9,6 @@ import {
   Sparkles,
   Sun,
   Moon,
-  Github,
-  Send,
-  ExternalLink,
   Search,
   CheckCircle2,
   FileText,
@@ -84,17 +81,6 @@ export const App: React.FC = () => {
               {theme === 'dark' ? <Sun className="w-5 h-5 text-amber-400" /> : <Moon className="w-5 h-5 text-slate-700" />}
             </button>
 
-            {/* GitHub link */}
-            <a
-              href="https://github.com/scanek/changan-cs55-wiki"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-dark-750 dark:hover:bg-dark-700 text-slate-700 dark:text-slate-200 border border-slate-200/60 dark:border-transparent transition"
-              title="Репозиторий на GitHub"
-            >
-              <Github className="w-4 h-4" />
-              <span className="hidden sm:inline">GitHub</span>
-            </a>
           </div>
         </div>
       </header>
@@ -155,29 +141,8 @@ export const App: React.FC = () => {
             <span>Changan CS55 Plus / UNI Community Wiki</span>
           </div>
           <p className="max-w-xl mx-auto text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-            Схемы, технические регламенты и процедуры собраны из открытых сервисных руководств и мануалов Changan Automobile. Проект создан на энтузиазме для одноклубников, полностью бесплатен и открыт для контрибьюта.
+            Схемы, технические регламенты и процедуры собраны из открытых сервисных руководств и мануалов Changan Automobile. Проект создан на энтузиазме для одноклубников и полностью бесплатен.
           </p>
-          <div className="pt-2 flex items-center justify-center space-x-4 text-xs">
-            <a
-              href="https://github.com/scanek/changan-cs55-wiki"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-brand-500 transition inline-flex items-center space-x-1 font-semibold"
-            >
-              <Github className="w-3.5 h-3.5" />
-              <span>Репозиторий на GitHub</span>
-            </a>
-            <span>•</span>
-            <a
-              href="https://github.com/scanek/to_auto"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-brand-500 transition inline-flex items-center space-x-1 font-semibold"
-            >
-              <span>Основной сервис «Бортовой Журнал»</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
         </div>
       </footer>
     </div>

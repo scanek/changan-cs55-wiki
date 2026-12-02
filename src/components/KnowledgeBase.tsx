@@ -2527,17 +2527,19 @@ export const KnowledgeBase: React.FC<{ initialTab?: KnowledgeSubTab; onTabChange
                   <span>Все статьи и доработки</span>
                 </button>
 
-                <div className="flex items-center space-x-2">
-                  <a
-                    href={activeArticle.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center space-x-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-brand-50 dark:bg-brand-950/40 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/40 border border-brand-200 dark:border-brand-800 transition"
-                  >
-                    <span>{activeArticle.sourceUrl.includes('drive2') ? 'Оригинал на DRIVE2' : activeArticle.sourceUrl.includes('github') ? 'Мануал CS55 Wiki' : 'Оригинал статьи'}</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                {activeArticle.sourceUrl && !activeArticle.sourceUrl.includes('github') && (
+                  <div className="flex items-center space-x-2">
+                    <a
+                      href={activeArticle.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center space-x-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-brand-50 dark:bg-brand-950/40 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/40 border border-brand-200 dark:border-brand-800 transition"
+                    >
+                      <span>{activeArticle.sourceUrl.includes('drive2') ? 'Оригинал на DRIVE2' : 'Оригинал статьи'}</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
               </div>
 
               {/* Article Header Card */}

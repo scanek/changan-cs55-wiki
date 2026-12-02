@@ -301,7 +301,7 @@ export const ARTICLES_DATABASE: WikiArticle[] = [
   "readTime": "12 мин.",
   "excerpt": "Полное практическое руководство по работе с датчиком IBS на минусовой клемме: расшифровка кодов ID:00–ID:08 для сканеров Fcar CW700 / Launch, правила перехода с AGM на EFB, калибровка покоя и разбор просадок напряжения до 12.2В.",
   "heroImage": "/images/articles/ibs-battery/hero.webp",
-  "sourceUrl": "https://scanek.github.io/changan-cs55-wiki/",
+  "sourceUrl": "",
   "author": "Технический отдел CS55 Plus Wiki",
   "icon": "Zap",
   "tags": [
