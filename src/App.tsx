@@ -1,17 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import {
   BookOpen,
   Sparkles,
   Sun,
   Moon,
   User,
-  ArrowUpRight
+  ArrowUpRight,
+  Download,
+  WifiOff,
+  CheckCircle2,
+  Smartphone
 } from 'lucide-react';
-import { KnowledgeBase, KnowledgeSubTab } from './components/KnowledgeBase';
-import { DTC_CODES_DATABASE } from './data/dtcCodesData';
-import { SCHEMES_CATALOG } from './data/schemesCatalogData';
-import { SERVICE_PROCEDURES } from './data/serviceProceduresData';
-import { ARTICLES_DATABASE } from './data/articles';
+import { CATALOG_COUNTS } from './data/catalogCounts';
+import type { KnowledgeSubTab } from './components/KnowledgeBase';
+
+const KnowledgeBase = lazy(() =>
+  import('./components/KnowledgeBase').then((m) => ({ default: m.KnowledgeBase }))
+);
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 const VALID_TABS: KnowledgeSubTab[] = [
   'fuses',
@@ -44,6 +54,13 @@ export const App: React.FC = () => {
   });
 
   const [activeTab, setActiveTab] = useState<KnowledgeSubTab>(() => getTabFromHash());
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [offlineStatus, setOfflineStatus] = useState<'idle' | 'caching' | 'ready'>(() =>
+    localStorage.getItem('cs55_wiki_offline_ready') === '1' ? 'ready' : 'idle'
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -58,15 +75,65 @@ export const App: React.FC = () => {
   }, [theme]);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setActiveTab(getTabFromHash());
+    const onHashChange = () => setActiveTab(getTabFromHash());
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
     };
+    const onAppInstalled = () => setInstallPrompt(null);
+
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
   }, []);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
+
+  // Pre-cache all async data chunks & schematic diagrams into browser/SW cache for garage use
+  const handleCacheForOffline = async () => {
+    if (offlineStatus === 'caching') return;
+    setOfflineStatus('caching');
+    try {
+      await Promise.all([
+        import('./data/dtcCodesData'),
+        import('./data/schemesCatalogData'),
+        import('./data/serviceProceduresData'),
+        import('./data/manualNavigationData'),
+        import('./data/vehicleSpecsData'),
+        import('./data/articles'),
+        import('./components/ArticleContentRenderer'),
+        fetch('./schemes/p01_cabin.jpg').catch(() => null),
+        fetch('./schemes/c09_underhood.jpg').catch(() => null),
+        fetch('./schemes/c08_battery.jpg').catch(() => null),
+      ]);
+      localStorage.setItem('cs55_wiki_offline_ready', '1');
+      setOfflineStatus('ready');
+    } catch {
+      setOfflineStatus('idle');
+    }
   };
 
   const handleHeroCardClick = (tab: KnowledgeSubTab) => {
@@ -85,25 +152,25 @@ export const App: React.FC = () => {
   }[] = [
     {
       tab: 'dtc',
-      value: DTC_CODES_DATABASE.length.toLocaleString('ru-RU'),
+      value: CATALOG_COUNTS.dtc.toLocaleString('ru-RU'),
       label: 'Кодов DTC',
       valueClass: 'text-white dark:text-brand-400',
     },
     {
       tab: 'atlas',
-      value: String(SCHEMES_CATALOG.length),
+      value: String(CATALOG_COUNTS.schemes),
       label: 'Схем WebP',
       valueClass: 'text-emerald-300 dark:text-emerald-400',
     },
     {
       tab: 'procedures',
-      value: String(SERVICE_PROCEDURES.length),
+      value: String(CATALOG_COUNTS.procedures),
       label: 'Калибровок',
       valueClass: 'text-amber-300 dark:text-amber-400',
     },
     {
       tab: 'articles',
-      value: String(ARTICLES_DATABASE.length),
+      value: String(CATALOG_COUNTS.articles),
       label: 'Статей & DIY',
       valueClass: 'text-rose-300 dark:text-rose-400',
     },
@@ -119,34 +186,81 @@ export const App: React.FC = () => {
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-dark-900 text-slate-900 dark:text-slate-100 transition-colors duration-200">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-40 bg-white/90 dark:bg-dark-850/90 backdrop-blur-md border-b border-slate-200 dark:border-dark-750">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center space-x-3">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center space-x-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-brand-500 to-sky-600 flex items-center justify-center text-white shadow-md shadow-brand-500/20 flex-shrink-0">
               <BookOpen className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center space-x-2 flex-wrap">
-                <span className="font-extrabold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white">
+                <span className="font-extrabold text-sm sm:text-lg tracking-tight text-slate-900 dark:text-white truncate">
                   Changan CS55 Plus / UNI-S
                 </span>
                 <span className="inline-flex px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-gradient-to-r from-brand-500/15 to-sky-500/15 text-brand-600 dark:text-brand-400 rounded-md border border-brand-500/25">
-                  Wiki v2.1
+                  Wiki v2.2
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden xs:block">
-                Интерактивная база знаний, артикулы, схемы, DTC и регламенты ТО
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden xs:block truncate">
+                База знаний, интерактивные схемы, артикулы, DTC и диагностика
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
-            {/* Author Attribution Pill */}
+          <div className="flex items-center space-x-1.5 sm:space-x-2 flex-shrink-0">
+            {/* Offline status indicator */}
+            {!isOnline && (
+              <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                <WifiOff className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Оффлайн</span>
+              </span>
+            )}
+
+            {/* Offline Garage Cache Button */}
+            <button
+              type="button"
+              onClick={handleCacheForOffline}
+              disabled={offlineStatus === 'caching'}
+              title="Загрузить все справочники и схемы предохранителей в память для работы в гараже без интернета"
+              className={`inline-flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                offlineStatus === 'ready'
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                  : 'bg-slate-100 hover:bg-slate-200 dark:bg-dark-800 dark:hover:bg-dark-750 text-slate-700 dark:text-slate-200 border-slate-200/70 dark:border-dark-700'
+              }`}
+            >
+              {offlineStatus === 'ready' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Download className={`w-3.5 h-3.5 text-brand-500 ${offlineStatus === 'caching' ? 'animate-bounce' : ''}`} />
+              )}
+              <span className="hidden md:inline">
+                {offlineStatus === 'caching'
+                  ? 'Кэширую...'
+                  : offlineStatus === 'ready'
+                  ? 'Оффлайн (Гараж)'
+                  : 'Для гаража'}
+              </span>
+            </button>
+
+            {/* PWA Install Button (when browser supports prompt) */}
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={handleInstallPwa}
+                className="inline-flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition"
+                title="Установить как приложение на телефон / ПК"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Установить</span>
+              </button>
+            )}
+
+            {/* Project Author Attribution Pill */}
             <div
-              className="hidden md:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-dark-700"
-              title="Автор и куратор базы знаний"
+              className="hidden lg:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-dark-700"
+              title="Автор проекта"
             >
               <User className="w-3.5 h-3.5 text-brand-500" />
-              <span>Автор: Александр Щеголев (scanek)</span>
+              <span>Автор проекта: Александр Щеголев (scanek)</span>
             </div>
 
             {/* Theme Toggle */}
@@ -177,7 +291,7 @@ export const App: React.FC = () => {
                 База знаний и сервисный справочник
               </h1>
               <p className="text-xs text-sky-100 dark:text-slate-300 leading-relaxed">
-                Схемы проводки, распиновка предохранителей, артикулы подвески и колодок, {DTC_CODES_DATABASE.length.toLocaleString('ru-RU')} кодов DTC, {SERVICE_PROCEDURES.length} калибровок, мануал 1 719 стр. и {ARTICLES_DATABASE.length} практических статей.
+                Интерактивные схемы предохранителей, артикулы подвески и колодок, {CATALOG_COUNTS.dtc.toLocaleString('ru-RU')} кодов DTC, {CATALOG_COUNTS.procedures} калибровок, мануал 1 719 стр. и {CATALOG_COUNTS.articles} практических статей.
               </p>
             </div>
 
@@ -214,7 +328,15 @@ export const App: React.FC = () => {
 
         {/* Anchor for smooth scroll from Hero stat cards */}
         <div id="knowledge-base-anchor" className="scroll-mt-20">
-          <KnowledgeBase activeTab={activeTab} onTabChange={setActiveTab} />
+          <Suspense
+            fallback={
+              <div className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl p-8 text-center text-xs font-bold text-slate-500">
+                Загрузка базы знаний...
+              </div>
+            }
+          >
+            <KnowledgeBase activeTab={activeTab} onTabChange={setActiveTab} />
+          </Suspense>
         </div>
       </main>
 
@@ -224,14 +346,14 @@ export const App: React.FC = () => {
           <div className="flex flex-wrap items-center justify-center gap-2 text-slate-700 dark:text-slate-200 font-bold">
             <span>Changan CS55 Plus / UNI-S Community Wiki</span>
             <span className="px-2 py-0.5 text-[10px] font-extrabold rounded-md bg-brand-500/10 text-brand-600 dark:text-brand-400 border border-brand-500/20">
-              v2.1
+              v2.2 PWA
             </span>
           </div>
           <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Автор и куратор проекта: <span className="text-brand-600 dark:text-brand-400">Александр Щеголев (scanek)</span>
           </p>
           <p className="max-w-xl mx-auto text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-            Схемы, каталоги артикулов, технические регламенты и диагностические процедуры собраны из официальных сервисных руководств и опыта сообщества владельцев. Проект полностью бесплатен.
+            Схемы, каталоги артикулов, технические регламенты и диагностические процедуры собраны из официальных сервисных руководств и опыта сообщества владельцев. Работает оффлайн как PWA-приложение.
           </p>
         </div>
       </footer>

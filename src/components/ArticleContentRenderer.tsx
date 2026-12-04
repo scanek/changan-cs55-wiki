@@ -17,7 +17,7 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
-  // Helper to parse inline bold and links
+  // Helper to parse inline links, bold, and backtick code chips (1-click copy)
   const renderInline = (text: string): React.ReactNode => {
     const parts: React.ReactNode[] = [];
     let remaining = text;
@@ -26,8 +26,9 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
     while (remaining) {
       const linkMatch = remaining.match(/\[(.*?)\]\((https?:\/\/[^\)]+)\)/);
       const boldMatch = remaining.match(/\*\*(.*?)\*\*/);
+      const codeMatch = remaining.match(/`([^`]+)`/);
 
-      let earliestMatch: { type: 'link' | 'bold'; index: number; length: number; match: RegExpMatchArray } | null = null;
+      let earliestMatch: { type: 'link' | 'bold' | 'code'; index: number; length: number; match: RegExpMatchArray } | null = null;
 
       if (linkMatch && linkMatch.index !== undefined) {
         earliestMatch = { type: 'link', index: linkMatch.index, length: linkMatch[0].length, match: linkMatch };
@@ -36,6 +37,12 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
       if (boldMatch && boldMatch.index !== undefined) {
         if (!earliestMatch || boldMatch.index < earliestMatch.index) {
           earliestMatch = { type: 'bold', index: boldMatch.index, length: boldMatch[0].length, match: boldMatch };
+        }
+      }
+
+      if (codeMatch && codeMatch.index !== undefined) {
+        if (!earliestMatch || codeMatch.index < earliestMatch.index) {
+          earliestMatch = { type: 'code', index: codeMatch.index, length: codeMatch[0].length, match: codeMatch };
         }
       }
 
@@ -59,7 +66,7 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
             rel="noopener noreferrer"
             className="text-brand-600 dark:text-brand-400 font-bold hover:underline inline-flex items-center space-x-0.5"
           >
-            <span>{linkText}</span>
+            <span>{renderInline(linkText)}</span>
             <ExternalLink className="w-3 h-3 inline ml-0.5" />
           </a>
         );
@@ -67,8 +74,26 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
         const boldText = earliestMatch.match[1];
         parts.push(
           <strong key={`bold-${keyIdx++}`} className="font-bold text-slate-900 dark:text-white">
-            {boldText}
+            {renderInline(boldText)}
           </strong>
+        );
+      } else if (earliestMatch.type === 'code') {
+        const codeText = earliestMatch.match[1];
+        const isCopied = copiedCode === codeText;
+        parts.push(
+          <button
+            key={`code-${keyIdx++}`}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCopy(codeText);
+            }}
+            title="Нажмите, чтобы скопировать"
+            className="inline-flex items-center space-x-1 font-mono text-[12px] sm:text-[13px] px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-100 dark:bg-dark-800 hover:bg-brand-50 dark:hover:bg-dark-750 text-brand-700 dark:text-brand-300 border border-slate-200 dark:border-dark-700 font-semibold transition align-baseline cursor-pointer"
+          >
+            <span>{codeText}</span>
+            {isCopied && <Check className="w-3 h-3 text-emerald-500 inline" />}
+          </button>
         );
       }
 
@@ -157,19 +182,42 @@ export const ArticleContentRenderer: React.FC<ArticleContentRendererProps> = ({ 
           );
         }
 
-        // 3. Callouts
-        if (trimmed.startsWith('> [!NOTE]') || trimmed.startsWith('>')) {
+        // 3. Callouts ([!CAUTION], [!WARNING], [!IMPORTANT], [!TIP], [!NOTE])
+        if (trimmed.startsWith('>')) {
+          const isDanger = /^>\s*\[!(CAUTION|WARNING)\]/.test(trimmed);
+          const isImportant = /^>\s*\[!IMPORTANT\]/.test(trimmed);
+          const isTip = /^>\s*\[!TIP\]/.test(trimmed);
           const calloutBody = trimmed
-            .replace(/^>\s*\[!NOTE\]\s*/, '')
+            .replace(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i, '')
             .replace(/^>\s*/gm, '')
             .trim();
+
+          const styleClass = isDanger
+            ? 'bg-rose-500/10 border-rose-500/30 text-rose-900 dark:text-rose-200'
+            : isImportant
+            ? 'bg-brand-500/10 border-brand-500/30 text-slate-800 dark:text-slate-200'
+            : isTip
+            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+            : 'bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-200';
+          const iconClass = isDanger
+            ? 'text-rose-500'
+            : isImportant
+            ? 'text-brand-500'
+            : isTip
+            ? 'text-emerald-500'
+            : 'text-amber-500';
+
           return (
             <div
               key={idx}
-              className="my-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 flex items-start space-x-3 shadow-sm"
+              className={`my-3 p-4 rounded-2xl border flex items-start space-x-3 shadow-sm ${styleClass}`}
             >
-              <AlertCircle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
-              <div className="text-xs sm:text-sm leading-relaxed">{renderInline(calloutBody)}</div>
+              <AlertCircle className={`w-5 h-5 flex-shrink-0 mt-0.5 ${iconClass}`} />
+              <div className="text-xs sm:text-sm leading-relaxed space-y-1">
+                {calloutBody.split('\n').map((line, lIdx) => (
+                  <p key={lIdx}>{renderInline(line.trim())}</p>
+                ))}
+              </div>
             </div>
           );
         }

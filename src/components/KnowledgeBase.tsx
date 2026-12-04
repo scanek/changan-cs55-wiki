@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import {
   Zap,
   Search,
@@ -40,9 +40,10 @@ import {
   Monitor,
   ArrowLeft,
   ArrowUp,
-  Camera
+  Camera,
+  Loader2
 } from 'lucide-react';
-import { FuseBox, FuseItem, SchemeItem, VehicleSpecItem } from '../types';
+import { FuseBox, FuseItem, SchemeItem, VehicleSpecItem, VehicleSpecCategory, DtcCodeItem, SystemGlossaryItem } from '../types';
 import {
   normalizeCodeText,
   normalizeSearchText,
@@ -51,13 +52,15 @@ import {
 } from '../utils/smartSearch';
 import { getAssetUrl } from '../utils/assets';
 import { CHANGAN_CS55_PLUS_FUSE_BOXES } from '../data/fuseBoxesData';
-import { DTC_CODES_DATABASE, SYSTEM_GLOSSARY } from '../data/dtcCodesData';
-import { CHANGAN_CS55_PLUS_SPECS } from '../data/vehicleSpecsData';
-import { SCHEMES_CATALOG } from '../data/schemesCatalogData';
-import { SERVICE_PROCEDURES, ServiceProcedure } from '../data/serviceProceduresData';
-import { MANUAL_SECTIONS, ManualSection } from '../data/manualNavigationData';
-import { ARTICLES_DATABASE, WikiArticle } from '../data/articles';
-import { ArticleContentRenderer } from './ArticleContentRenderer';
+import { CATALOG_COUNTS } from '../data/catalogCounts';
+import { InteractiveFuseDiagram } from './InteractiveFuseDiagram';
+import type { ServiceProcedure } from '../data/serviceProceduresData';
+import type { ManualSection } from '../data/manualNavigationData';
+import type { WikiArticle } from '../data/articles';
+
+const ArticleContentRenderer = lazy(() =>
+  import('./ArticleContentRenderer').then((m) => ({ default: m.ArticleContentRenderer }))
+);
 
 export type KnowledgeSubTab = 'fuses' | 'atlas' | 'procedures' | 'manual' | 'dtc' | 'specs' | 'glossary' | 'articles';
 
@@ -100,6 +103,48 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   const [selectedPowerType, setSelectedPowerType] = useState<string>('all');
   const [activePreset, setActivePreset] = useState<string>('all');
   const [viewingSchemeBox, setViewingSchemeBox] = useState<{ id: string; title: string; image: string } | null>(null);
+  const [selectedFuseCode, setSelectedFuseCode] = useState<string | null>(null);
+
+  // Lazy-loaded heavy data chunks (keeps initial bundle ultra-fast)
+  const [schemesData, setSchemesData] = useState<SchemeItem[] | null>(null);
+  const [proceduresData, setProceduresData] = useState<ServiceProcedure[] | null>(null);
+  const [manualData, setManualData] = useState<ManualSection[] | null>(null);
+  const [dtcData, setDtcData] = useState<{ codes: DtcCodeItem[]; glossary: SystemGlossaryItem[] } | null>(null);
+  const [specsData, setSpecsData] = useState<VehicleSpecCategory[] | null>(null);
+  const [articlesData, setArticlesData] = useState<WikiArticle[] | null>(null);
+  const [isLoadingSearchData, setIsLoadingSearchData] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (subTab === 'atlas' && !schemesData) {
+      import('../data/schemesCatalogData').then((m) => {
+        if (!cancelled) setSchemesData(m.SCHEMES_CATALOG);
+      });
+    } else if (subTab === 'procedures' && !proceduresData) {
+      import('../data/serviceProceduresData').then((m) => {
+        if (!cancelled) setProceduresData(m.SERVICE_PROCEDURES);
+      });
+    } else if (subTab === 'manual' && !manualData) {
+      import('../data/manualNavigationData').then((m) => {
+        if (!cancelled) setManualData(m.MANUAL_SECTIONS);
+      });
+    } else if ((subTab === 'dtc' || subTab === 'glossary') && !dtcData) {
+      import('../data/dtcCodesData').then((m) => {
+        if (!cancelled) setDtcData({ codes: m.DTC_CODES_DATABASE, glossary: m.SYSTEM_GLOSSARY });
+      });
+    } else if (subTab === 'specs' && !specsData) {
+      import('../data/vehicleSpecsData').then((m) => {
+        if (!cancelled) setSpecsData(m.CHANGAN_CS55_PLUS_SPECS);
+      });
+    } else if (subTab === 'articles' && !articlesData) {
+      import('../data/articles').then((m) => {
+        if (!cancelled) setArticlesData(m.ARTICLES_DATABASE);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, schemesData, proceduresData, manualData, dtcData, specsData, articlesData]);
 
   // ATLAS SCHEMES STATE
   const [atlasSearchQuery, setAtlasSearchQuery] = useState<string>('');
@@ -129,12 +174,87 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   // GLOSSARY STATE
   const [glossarySearchQuery, setGlossarySearchQuery] = useState<string>('');
 
+  useEffect(() => {
+    if (globalSearchQuery.trim().length < 2) return;
+    if (schemesData && proceduresData && manualData && dtcData && specsData && articlesData) return;
+
+    let cancelled = false;
+    setIsLoadingSearchData(true);
+    const tasks: Promise<void>[] = [];
+
+    if (!schemesData) {
+      tasks.push(
+        import('../data/schemesCatalogData').then((m) => {
+          if (!cancelled) setSchemesData(m.SCHEMES_CATALOG);
+        })
+      );
+    }
+    if (!proceduresData) {
+      tasks.push(
+        import('../data/serviceProceduresData').then((m) => {
+          if (!cancelled) setProceduresData(m.SERVICE_PROCEDURES);
+        })
+      );
+    }
+    if (!manualData) {
+      tasks.push(
+        import('../data/manualNavigationData').then((m) => {
+          if (!cancelled) setManualData(m.MANUAL_SECTIONS);
+        })
+      );
+    }
+    if (!dtcData) {
+      tasks.push(
+        import('../data/dtcCodesData').then((m) => {
+          if (!cancelled) setDtcData({ codes: m.DTC_CODES_DATABASE, glossary: m.SYSTEM_GLOSSARY });
+        })
+      );
+    }
+    if (!specsData) {
+      tasks.push(
+        import('../data/vehicleSpecsData').then((m) => {
+          if (!cancelled) setSpecsData(m.CHANGAN_CS55_PLUS_SPECS);
+        })
+      );
+    }
+    if (!articlesData) {
+      tasks.push(
+        import('../data/articles').then((m) => {
+          if (!cancelled) setArticlesData(m.ARTICLES_DATABASE);
+        })
+      );
+    }
+
+    Promise.all(tasks).finally(() => {
+      if (!cancelled) setIsLoadingSearchData(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [globalSearchQuery, schemesData, proceduresData, manualData, dtcData, specsData, articlesData]);
+
   const currentBox: FuseBox = useMemo(() => {
     return (
       CHANGAN_CS55_PLUS_FUSE_BOXES.find((b) => b.id === activeBoxId) ||
       CHANGAN_CS55_PLUS_FUSE_BOXES[0]
     );
   }, [activeBoxId]);
+
+  const activeSelectedFuseCode = useMemo(() => {
+    if (!selectedFuseCode) return null;
+    return currentBox.items.some((i) => i.code === selectedFuseCode) ? selectedFuseCode : null;
+  }, [currentBox, selectedFuseCode]);
+
+  const modalFuseBox: FuseBox | null = useMemo(() => {
+    if (!viewingSchemeBox) return null;
+    return CHANGAN_CS55_PLUS_FUSE_BOXES.find((b) => b.id === viewingSchemeBox.id) || null;
+  }, [viewingSchemeBox]);
+
+  const modalSelectedFuseCode = useMemo(() => {
+    if (!modalFuseBox || !selectedFuseCode) return null;
+    return modalFuseBox.items.some((i) => i.code === selectedFuseCode) ? selectedFuseCode : null;
+  }, [modalFuseBox, selectedFuseCode]);
 
   // Pre-indexed data sources for instant, stem/synonym-aware search
   const indexedFuses = useMemo(() => {
@@ -170,54 +290,54 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   }, []);
 
   const indexedSchemes = useMemo(() => {
-    return SCHEMES_CATALOG.map((scheme) => ({
+    return (schemesData ?? []).map((scheme) => ({
       scheme,
       primaryNorm: normalizeSearchText(`${scheme.title} ${scheme.section}`),
       secondaryNorm: normalizeSearchText(`${scheme.categoryTitle} ${scheme.originalFile}`),
       codeNorm: normalizeCodeText(`${scheme.title} ${scheme.originalFile}`),
     }));
-  }, []);
+  }, [schemesData]);
 
   const indexedProcedures = useMemo(() => {
-    return SERVICE_PROCEDURES.map((proc) => ({
+    return (proceduresData ?? []).map((proc) => ({
       proc,
       primaryNorm: normalizeSearchText(`${proc.title} ${proc.system}`),
       secondaryNorm: normalizeSearchText(
         `${proc.description} ${proc.prerequisites.join(' ')} ${proc.steps.map((s) => s.text).join(' ')} ${(proc.warnings || []).join(' ')}`
       ),
     }));
-  }, []);
+  }, [proceduresData]);
 
   const indexedManual = useMemo(() => {
-    return MANUAL_SECTIONS.map((sec) => ({
+    return (manualData ?? []).map((sec) => ({
       sec,
       primaryNorm: normalizeSearchText(`Глава ${sec.chapterNumber} ${sec.chapterTitle}`),
       secondaryNorm: normalizeSearchText(
         `${sec.description} ${sec.subsections.map((sub) => sub.title).join(' ')}`
       ),
     }));
-  }, []);
+  }, [manualData]);
 
   const indexedDtc = useMemo(() => {
-    return DTC_CODES_DATABASE.map((item) => ({
+    return (dtcData?.codes ?? []).map((item) => ({
       item,
       primaryNorm: normalizeSearchText(item.desc),
       secondaryNorm: normalizeSearchText(`${item.system} ${item.category}`),
       codeNorm: normalizeCodeText(item.code),
     }));
-  }, []);
+  }, [dtcData]);
 
   const indexedGlossary = useMemo(() => {
-    return SYSTEM_GLOSSARY.map((item) => ({
+    return (dtcData?.glossary ?? []).map((item) => ({
       item,
       primaryNorm: normalizeSearchText(item.abbrev),
       secondaryNorm: normalizeSearchText(item.desc),
       codeNorm: normalizeCodeText(item.abbrev),
     }));
-  }, []);
+  }, [dtcData]);
 
   const indexedSpecs = useMemo(() => {
-    return CHANGAN_CS55_PLUS_SPECS.flatMap((cat) =>
+    return (specsData ?? []).flatMap((cat) =>
       cat.specs.map((spec) => ({
         spec,
         catId: cat.id,
@@ -226,15 +346,15 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         secondaryNorm: normalizeSearchText(`${spec.standardOrSpec || ''} ${spec.notes || ''} ${cat.title}`),
       }))
     );
-  }, []);
+  }, [specsData]);
 
   const indexedArticles = useMemo(() => {
-    return ARTICLES_DATABASE.map((article) => ({
+    return (articlesData ?? []).map((article) => ({
       article,
       primaryNorm: normalizeSearchText(`${article.title} ${article.tags.join(' ')}`),
       secondaryNorm: normalizeSearchText(`${article.excerpt} ${article.categoryTitle} ${article.content}`),
     }));
-  }, []);
+  }, [articlesData]);
 
   // Quick preset filter buttons for fuses
   const quickPresets = [
@@ -283,18 +403,29 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
     return entries.map((e) => ({ fuse: e.fuse, box: e.box }));
   }, [indexedFuses, activeBoxId, searchAllBoxes, activePreset, selectedPowerType, fuseSearchQuery]);
 
+  const matchedFuseCodes = useMemo(() => {
+    const set = new Set<string>();
+    filteredFuses.forEach(({ fuse, box }) => {
+      if (box.id === activeBoxId) set.add(fuse.code);
+    });
+    return set;
+  }, [filteredFuses, activeBoxId]);
+
   // ATLAS CATEGORIES
-  const atlasCategories = [
-    { id: 'all', title: 'Все схемы и системы', emoji: '📚', count: SCHEMES_CATALOG.length },
-    { id: 'engine_transmission', title: 'ДВС и трансмиссия 7DCT', emoji: '⚙️', count: SCHEMES_CATALOG.filter((s) => s.category === 'engine_transmission').length },
-    { id: 'lighting_body', title: 'Освещение и кузов', emoji: '💡', count: SCHEMES_CATALOG.filter((s) => s.category === 'lighting_body').length },
-    { id: 'climate_comfort', title: 'Климат-контроль и обогревы', emoji: '❄️', count: SCHEMES_CATALOG.filter((s) => s.category === 'climate_comfort').length },
-    { id: 'safety_chassis', title: 'Шасси, тормоза и ADAS', emoji: '🛡️', count: SCHEMES_CATALOG.filter((s) => s.category === 'safety_chassis').length },
-    { id: 'multimedia_network', title: 'Мультимедиа, экран и CAN', emoji: '🎵', count: SCHEMES_CATALOG.filter((s) => s.category === 'multimedia_network').length },
-    { id: 'connectors', title: 'Распиновки разъемов', emoji: '🔌', count: SCHEMES_CATALOG.filter((s) => s.category === 'connectors').length },
-    { id: 'grounding', title: 'Точки массы кузова (GND)', emoji: '📍', count: SCHEMES_CATALOG.filter((s) => s.category === 'grounding').length },
-    { id: 'harnesses', title: 'Трассировка жгутов', emoji: '🗺️', count: SCHEMES_CATALOG.filter((s) => s.category === 'harnesses').length },
-  ];
+  const atlasCategories = useMemo(() => {
+    const list = schemesData ?? [];
+    return [
+      { id: 'all', title: 'Все схемы и системы', emoji: '📚', count: list.length },
+      { id: 'engine_transmission', title: 'ДВС и трансмиссия 7DCT', emoji: '⚙️', count: list.filter((s) => s.category === 'engine_transmission').length },
+      { id: 'lighting_body', title: 'Освещение и кузов', emoji: '💡', count: list.filter((s) => s.category === 'lighting_body').length },
+      { id: 'climate_comfort', title: 'Климат-контроль и обогревы', emoji: '❄️', count: list.filter((s) => s.category === 'climate_comfort').length },
+      { id: 'safety_chassis', title: 'Шасси, тормоза и ADAS', emoji: '🛡️', count: list.filter((s) => s.category === 'safety_chassis').length },
+      { id: 'multimedia_network', title: 'Мультимедиа, экран и CAN', emoji: '🎵', count: list.filter((s) => s.category === 'multimedia_network').length },
+      { id: 'connectors', title: 'Распиновки разъемов', emoji: '🔌', count: list.filter((s) => s.category === 'connectors').length },
+      { id: 'grounding', title: 'Точки массы кузова (GND)', emoji: '📍', count: list.filter((s) => s.category === 'grounding').length },
+      { id: 'harnesses', title: 'Трассировка жгутов', emoji: '🗺️', count: list.filter((s) => s.category === 'harnesses').length },
+    ];
+  }, [schemesData]);
 
   // Filtered Atlas Schemes
   const { filteredSchemes, allCatSchemesMatchCount } = useMemo(() => {
@@ -325,7 +456,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   // Filtered Procedures
   const filteredProcedures = useMemo(() => {
     const pq = prepareQuery(procSearchQuery);
-    if (!pq) return SERVICE_PROCEDURES;
+    if (!pq) return proceduresData ?? [];
     return indexedProcedures
       .map((e) => ({
         proc: e.proc,
@@ -334,7 +465,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((x) => x.proc);
-  }, [indexedProcedures, procSearchQuery]);
+  }, [proceduresData, indexedProcedures, procSearchQuery]);
 
   const activeProcedure: ServiceProcedure | null = useMemo(() => {
     if (procSearchQuery.trim()) {
@@ -344,13 +475,14 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         null
       );
     }
-    return SERVICE_PROCEDURES.find((p) => p.id === selectedProcId) || SERVICE_PROCEDURES[0];
-  }, [selectedProcId, filteredProcedures, procSearchQuery]);
+    const list = proceduresData ?? [];
+    return list.find((p) => p.id === selectedProcId) || list[0] || null;
+  }, [proceduresData, selectedProcId, filteredProcedures, procSearchQuery]);
 
   // Filtered Manual Sections
   const filteredManualSections = useMemo(() => {
     const pq = prepareQuery(manualSearchQuery);
-    if (!pq) return MANUAL_SECTIONS;
+    if (!pq) return manualData ?? [];
     return indexedManual
       .map((e) => ({
         sec: e.sec,
@@ -359,7 +491,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((x) => x.sec);
-  }, [indexedManual, manualSearchQuery]);
+  }, [manualData, indexedManual, manualSearchQuery]);
 
   // Filtered DTC codes
   const filteredDtcCodes = useMemo(() => {
@@ -393,7 +525,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   // Filtered Glossary
   const filteredGlossary = useMemo(() => {
     const pq = prepareQuery(glossarySearchQuery);
-    if (!pq) return SYSTEM_GLOSSARY;
+    if (!pq) return dtcData?.glossary ?? [];
     return indexedGlossary
       .map((e) => ({
         item: e.item,
@@ -402,12 +534,13 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .map((x) => x.item);
-  }, [indexedGlossary, glossarySearchQuery]);
+  }, [dtcData, indexedGlossary, glossarySearchQuery]);
 
   // Filtered Specs (searches across ALL categories when query is entered)
   const currentSpecCategory = useMemo(() => {
-    return CHANGAN_CS55_PLUS_SPECS.find((c) => c.id === activeSpecCategory) || CHANGAN_CS55_PLUS_SPECS[0];
-  }, [activeSpecCategory]);
+    const list = specsData ?? [];
+    return list.find((c) => c.id === activeSpecCategory) || list[0] || null;
+  }, [specsData, activeSpecCategory]);
 
   const isSearchingSpecs = Boolean(specSearchQuery.trim());
 
@@ -460,15 +593,18 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
     }
   }, [readingArticleId]);
 
-  const articleCategories = [
-    { id: 'all', title: 'Все статьи', count: ARTICLES_DATABASE.length },
-    { id: 'transmission', title: '🔧 Трансмиссия, ходовая и ТО', count: ARTICLES_DATABASE.filter((a) => a.category === 'transmission').length },
-    { id: 'electrical', title: '⚡ Электрика и АКБ', count: ARTICLES_DATABASE.filter((a) => a.category === 'electrical').length },
-    { id: 'headunit', title: '📱 Штатное ГУ и Android', count: ARTICLES_DATABASE.filter((a) => a.category === 'headunit').length },
-    { id: 'audio', title: '🎵 Автозвук и мультимедиа', count: ARTICLES_DATABASE.filter((a) => a.category === 'audio').length },
-    { id: 'optics', title: '💡 Оптика и свет', count: ARTICLES_DATABASE.filter((a) => a.category === 'optics').length },
-    { id: 'automation', title: '🔥 Автоматизация и комфорт', count: ARTICLES_DATABASE.filter((a) => a.category === 'automation').length },
-  ];
+  const articleCategories = useMemo(() => {
+    const list = articlesData ?? [];
+    return [
+      { id: 'all', title: 'Все статьи', count: list.length },
+      { id: 'transmission', title: '🔧 Трансмиссия, ходовая и ТО', count: list.filter((a) => a.category === 'transmission').length },
+      { id: 'electrical', title: '⚡ Электрика и АКБ', count: list.filter((a) => a.category === 'electrical').length },
+      { id: 'headunit', title: '📱 Штатное ГУ и Android', count: list.filter((a) => a.category === 'headunit').length },
+      { id: 'audio', title: '🎵 Автозвук и мультимедиа', count: list.filter((a) => a.category === 'audio').length },
+      { id: 'optics', title: '💡 Оптика и свет', count: list.filter((a) => a.category === 'optics').length },
+      { id: 'automation', title: '🔥 Автоматизация и комфорт', count: list.filter((a) => a.category === 'automation').length },
+    ];
+  }, [articlesData]);
 
   const filteredArticles = useMemo(() => {
     let list = indexedArticles;
@@ -569,9 +705,18 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
   ]);
 
   const activeArticle = useMemo(() => {
-    if (!readingArticleId) return null;
-    return ARTICLES_DATABASE.find((a) => a.id === readingArticleId) || null;
-  }, [readingArticleId]);
+    if (!readingArticleId || !articlesData) return null;
+    return articlesData.find((a) => a.id === readingArticleId) || null;
+  }, [articlesData, readingArticleId]);
+
+  const renderSectionLoader = (label: string) => (
+    <div className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-3xl p-10 text-center space-y-3 shadow-sm">
+      <Loader2 className="w-7 h-7 text-brand-500 animate-spin mx-auto" />
+      <p className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300">
+        Загрузка раздела «{label}»...
+      </p>
+    </div>
+  );
 
   const renderBrandFallback = (featureTitle: string) => (
     <div className="bg-gradient-to-br from-slate-50 to-brand-50/30 dark:from-dark-850 dark:to-dark-800 border border-slate-200 dark:border-dark-750 rounded-2xl p-6 text-center space-y-4 shadow-sm">
@@ -652,6 +797,13 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
               </button>
             </div>
 
+            {isLoadingSearchData && (
+              <div className="mb-3 flex items-center space-x-2 text-xs text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/30 border border-brand-200/70 dark:border-brand-800/40 px-3 py-1.5 rounded-xl">
+                <Loader2 className="w-3.5 h-3.5 animate-spin flex-shrink-0" />
+                <span>Дозагружаем все разделы базы знаний для полного поиска...</span>
+              </div>
+            )}
+
             {globalSearchResults.totalCount === 0 ? (
               <div className="py-6 text-center space-y-1.5">
                 <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
@@ -693,6 +845,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                           onClick={() => {
                             setSubTab('fuses');
                             setActiveBoxId(box.id);
+                            setSelectedFuseCode(fuse.code);
                             setFuseSearchScope('all');
                             setActivePreset('all');
                             setSelectedPowerType('all');
@@ -1043,7 +1196,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <Layers className="w-4 h-4 text-indigo-500 flex-shrink-0" />
             <span>Атлас схем</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'atlas' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              {SCHEMES_CATALOG.length}
+              {CATALOG_COUNTS.schemes}
             </span>
           </button>
 
@@ -1060,7 +1213,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <Cpu className="w-4 h-4 text-emerald-500 flex-shrink-0" />
             <span>Калибровки</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'procedures' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              {SERVICE_PROCEDURES.length}
+              {CATALOG_COUNTS.procedures}
             </span>
           </button>
 
@@ -1076,7 +1229,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <FileText className="w-4 h-4 text-sky-500 flex-shrink-0" />
             <span>Мануал ТО</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'manual' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              1719
+              {CATALOG_COUNTS.manualPages}
             </span>
           </button>
 
@@ -1092,7 +1245,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <AlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0" />
             <span>Сканер DTC</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'dtc' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              {DTC_CODES_DATABASE.length}
+              {CATALOG_COUNTS.dtc}
             </span>
           </button>
 
@@ -1121,7 +1274,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <BookOpen className="w-4 h-4 text-purple-500 flex-shrink-0" />
             <span>Словарь</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'glossary' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              {SYSTEM_GLOSSARY.length}
+              {CATALOG_COUNTS.glossary}
             </span>
           </button>
 
@@ -1137,7 +1290,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
             <span>Статьи и DIY</span>
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono flex-shrink-0 ${subTab === 'articles' ? 'bg-black/20 text-white' : 'bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-400'}`}>
-              {ARTICLES_DATABASE.length}
+              {CATALOG_COUNTS.articles}
             </span>
           </button>
         </div>
@@ -1249,37 +1402,18 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                 )}
               </div>
 
-              {/* VISUAL DIAGRAM CARD (Always visible for fast reference) */}
+              {/* INTERACTIVE FUSE DIAGRAM CARD */}
               {currentBox.image && (
-                <div className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl overflow-hidden shadow-sm transition hover:border-brand-500/50">
-                  <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-100 dark:border-dark-750 bg-slate-50/75 dark:bg-dark-800/60">
-                    <div className="flex items-center space-x-2">
-                      <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Оригинальная схема и распиновка блока: {currentBox.title}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (currentBox.image) {
-                          setViewingSchemeBox({
-                            id: currentBox.id,
-                            title: currentBox.title,
-                            image: currentBox.image,
-                          });
-                          setZoomLevel(1);
-                        }
-                      }}
-                      className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl bg-brand-50 dark:bg-brand-950/40 hover:bg-brand-100 dark:hover:bg-brand-900/40 text-brand-600 dark:text-brand-400 text-xs font-bold transition"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" />
-                      <span>Открыть со зумом</span>
-                    </button>
-                  </div>
-
-                  <div
-                    onClick={() => {
+                <div id="fuse-diagram-anchor" className="scroll-mt-24">
+                  <InteractiveFuseDiagram
+                    box={currentBox}
+                    selectedFuseCode={activeSelectedFuseCode}
+                    matchedFuseCodes={matchedFuseCodes}
+                    hasActiveFilter={isFilteringFuses}
+                    copiedCode={copiedCode}
+                    onSelectFuse={(fuse) => setSelectedFuseCode(fuse ? fuse.code : null)}
+                    onCopyCode={copyToClipboard}
+                    onOpenFullscreen={() => {
                       if (currentBox.image) {
                         setViewingSchemeBox({
                           id: currentBox.id,
@@ -1289,21 +1423,8 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                         setZoomLevel(1);
                       }
                     }}
-                    className="relative group cursor-pointer bg-slate-900/5 dark:bg-dark-900 flex items-center justify-center p-3 sm:p-5 overflow-hidden max-h-80 select-none"
-                    title="Нажмите для увеличения схемы со зумом"
-                  >
-                    <img
-                      src={getAssetUrl(currentBox.image)}
-                      alt={`Схема ${currentBox.title}`}
-                      className="max-h-72 w-auto object-contain rounded-lg transition-transform duration-300 group-hover:scale-[1.02] shadow-sm"
-                    />
-                    <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                      <div className="px-4 py-2 rounded-xl bg-slate-900/90 text-white text-xs font-bold flex items-center space-x-2 shadow-xl backdrop-blur-sm border border-white/10">
-                        <Maximize2 className="w-4 h-4 text-brand-400" />
-                        <span>Нажмите для полноэкранного просмотра со зумом</span>
-                      </div>
-                    </div>
-                  </div>
+                    compactMaxHeight={true}
+                  />
                 </div>
               )}
 
@@ -1497,14 +1618,19 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                         else if (fuse.ratingValue >= 40) ratingBadgeBg = 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/30';
                       }
 
+                      const isSelectedOnDiagram = activeSelectedFuseCode === fuse.code && box.id === activeBoxId;
                       return (
                         <div
                           key={`${box.id}_${fuse.code}`}
-                          className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-xl p-3.5 flex flex-col justify-between hover:border-slate-300 dark:hover:border-dark-700 transition shadow-sm space-y-2"
+                          className={`bg-white dark:bg-dark-850 border rounded-xl p-3.5 flex flex-col justify-between transition shadow-sm space-y-2 ${
+                            isSelectedOnDiagram
+                              ? 'border-amber-500 ring-2 ring-amber-500/30'
+                              : 'border-slate-200 dark:border-dark-750 hover:border-slate-300 dark:hover:border-dark-700'
+                          }`}
                         >
                           <div className="space-y-2">
                             <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center space-x-2">
+                              <div className="flex items-center flex-wrap gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => copyToClipboard(fuse.code)}
@@ -1556,33 +1682,68 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                             </div>
                           </div>
 
-                          {searchAllBoxes && (
+                          {(searchAllBoxes || box.image) && (
                             <div className="pt-2 border-t border-slate-100 dark:border-dark-750 flex items-center justify-between gap-2 text-[11px]">
-                              <button
-                                type="button"
-                                onClick={() => setActiveBoxId(box.id)}
-                                className="inline-flex items-center space-x-1 text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 font-semibold transition truncate"
-                                title="Переключиться на этот блок предохранителей"
-                              >
-                                <MapPin className="w-3 h-3 text-brand-500 flex-shrink-0" />
-                                <span className="font-mono font-bold text-slate-800 dark:text-white">{box.code}</span>
-                                <span className="truncate">• {box.title}</span>
-                              </button>
-                              {box.image && (
+                              {searchAllBoxes ? (
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setViewingSchemeBox({
-                                      id: box.id,
-                                      title: box.title,
-                                      image: box.image!,
-                                    });
-                                    setZoomLevel(1);
+                                    setActiveBoxId(box.id);
+                                    setSelectedFuseCode(fuse.code);
                                   }}
-                                  className="px-2 py-0.5 rounded-md bg-brand-50 dark:bg-brand-950/40 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/40 font-bold flex-shrink-0 transition"
+                                  className="inline-flex items-center space-x-1 text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 font-semibold transition truncate"
+                                  title="Переключиться на этот блок предохранителей"
                                 >
-                                  Схема
+                                  <MapPin className="w-3 h-3 text-brand-500 flex-shrink-0" />
+                                  <span className="font-mono font-bold text-slate-800 dark:text-white">{box.code}</span>
+                                  <span className="truncate">• {box.title}</span>
                                 </button>
+                              ) : (
+                                <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                                  {box.code}
+                                </span>
+                              )}
+                              {box.image && (
+                                <div className="flex items-center space-x-1.5 flex-shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveBoxId(box.id);
+                                      setSelectedFuseCode(fuse.code);
+                                      requestAnimationFrame(() => {
+                                        document.getElementById('fuse-diagram-anchor')?.scrollIntoView({
+                                          behavior: 'smooth',
+                                          block: 'center',
+                                        });
+                                      });
+                                    }}
+                                    className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-md font-bold transition ${
+                                      isSelectedOnDiagram
+                                        ? 'bg-amber-500 text-white shadow-sm'
+                                        : 'bg-brand-50 dark:bg-brand-950/40 text-brand-600 dark:text-brand-400 hover:bg-brand-100 dark:hover:bg-brand-900/40'
+                                    }`}
+                                    title="Показать и подсветить на интерактивной схеме блока"
+                                  >
+                                    <MapPin className="w-3 h-3" />
+                                    <span>На схеме</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedFuseCode(fuse.code);
+                                      setViewingSchemeBox({
+                                        id: box.id,
+                                        title: box.title,
+                                        image: box.image!,
+                                      });
+                                      setZoomLevel(1);
+                                    }}
+                                    className="p-1 rounded-md bg-slate-100 dark:bg-dark-750 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-dark-700 transition"
+                                    title="Открыть схему во весь экран"
+                                  >
+                                    <Maximize2 className="w-3 h-3" />
+                                  </button>
+                                </div>
                               )}
                             </div>
                           )}
@@ -1604,6 +1765,8 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         <>
           {!isChangan && !demoMode ? (
             renderBrandFallback('Атлас электросхем и распиновок')
+          ) : !schemesData ? (
+            renderSectionLoader('Атлас электросхем')
           ) : (
             <div className="space-y-6">
               <div className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-brand-700 dark:from-indigo-900/90 dark:via-slate-900/90 dark:to-brand-900/90 text-white rounded-3xl p-5 sm:p-6 border border-indigo-400/30 dark:border-indigo-500/30 shadow-xl space-y-4 relative overflow-hidden">
@@ -1827,6 +1990,8 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         <>
           {!isChangan && !demoMode ? (
             renderBrandFallback('Сервисные калибровки и адаптации')
+          ) : !proceduresData ? (
+            renderSectionLoader('Сервисные калибровки')
           ) : (
             <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1990,6 +2155,8 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         <>
           {!isChangan && !demoMode ? (
             renderBrandFallback('Навигатор по Сервисному Мануалу')
+          ) : !manualData ? (
+            renderSectionLoader('Навигатор мануала')
           ) : (
             <div className="space-y-6">
               <div className="bg-gradient-to-r from-sky-600 via-sky-700 to-brand-700 dark:from-sky-900/90 dark:via-slate-900/90 dark:to-brand-900/90 text-white rounded-3xl p-5 sm:p-6 border border-sky-400/30 dark:border-sky-500/30 shadow-xl space-y-4">
@@ -2114,6 +2281,9 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
       {/* 5. DIAGNOSTIC TROUBLE CODES (DTC) TAB */}
       {/* ========================================================================= */}
       {subTab === 'dtc' && (
+        !dtcData ? (
+          renderSectionLoader('Сканер DTC')
+        ) : (
         <div className="space-y-6">
           <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/20 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="space-y-1">
@@ -2169,7 +2339,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-dark-750'
                   }`}
                 >
-                  Все ({DTC_CODES_DATABASE.length})
+                  Все ({dtcData.codes.length})
                 </button>
                 <button
                   type="button"
@@ -2349,6 +2519,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             )}
           </div>
         </div>
+        )
       )}
 
       {/* ========================================================================= */}
@@ -2358,10 +2529,12 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
         <>
           {!isChangan && !demoMode ? (
             renderBrandFallback('Заправочные объемы и регламент ТО')
+          ) : !specsData ? (
+            renderSectionLoader('Объемы и регламент ТО')
           ) : (
             <div className="space-y-6">
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                {CHANGAN_CS55_PLUS_SPECS.map((cat) => {
+                {specsData.map((cat) => {
                   const isActive = cat.id === activeSpecCategory && !isSearchingSpecs;
                   return (
                     <button
@@ -2501,6 +2674,9 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
       {/* 7. GLOSSARY TAB */}
       {/* ========================================================================= */}
       {subTab === 'glossary' && (
+        !dtcData ? (
+          renderSectionLoader('Словарь автомобильных систем')
+        ) : (
         <div className="space-y-4">
           <div className="bg-gradient-to-r from-purple-500/10 via-purple-500/5 to-transparent border border-purple-500/20 rounded-2xl p-4 flex items-center justify-between">
             <div className="space-y-1">
@@ -2565,12 +2741,16 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             </div>
           )}
         </div>
+        )
       )}
 
       {/* ========================================================================= */}
       {/* ARTICLES & DIY TECHNICAL GUIDES SECTION */}
       {/* ========================================================================= */}
       {subTab === 'articles' && (
+        !articlesData ? (
+          renderSectionLoader('Технические статьи и DIY')
+        ) : (
         <div className="space-y-6 animate-fadeIn">
           {/* If reading single article */}
           {activeArticle ? (
@@ -2653,7 +2833,9 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
 
               {/* Article Markdown & Code Body */}
               <div className="bg-white dark:bg-dark-850 border border-slate-200 dark:border-dark-750 rounded-2xl p-6 sm:p-8 shadow-sm">
-                <ArticleContentRenderer content={activeArticle.content} />
+                <Suspense fallback={renderSectionLoader('Содержимое статьи')}>
+                  <ArticleContentRenderer content={activeArticle.content} />
+                </Suspense>
               </div>
 
               {/* Footer navigation */}
@@ -2691,7 +2873,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
                     </p>
                   </div>
                   <div className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-dark-800 px-3 py-1.5 rounded-xl self-start sm:self-auto">
-                    Статей: {filteredArticles.length} из {ARTICLES_DATABASE.length}
+                    Статей: {filteredArticles.length} из {articlesData.length}
                   </div>
                 </div>
 
@@ -2820,6 +3002,7 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
             </div>
           )}
         </div>
+        )
       )}
 
       {/* ========================================================================= */}
@@ -2895,17 +3078,29 @@ export const KnowledgeBase: React.FC<{ activeTab?: KnowledgeSubTab; initialTab?:
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto p-4 bg-slate-100 dark:bg-dark-900 flex items-center justify-center">
-              <div
-                style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'center center' }}
-                className="transition-transform duration-200 max-w-full"
-              >
-                <img
-                  src={getAssetUrl(viewingSchemeBox.image)}
-                  alt={`Схема ${viewingSchemeBox.title}`}
-                  className="rounded-xl shadow-2xl border border-slate-200 dark:border-dark-800 object-contain max-h-[78vh]"
+            <div className="flex-1 overflow-auto p-3 sm:p-5 bg-slate-100 dark:bg-dark-900">
+              {modalFuseBox ? (
+                <InteractiveFuseDiagram
+                  box={modalFuseBox}
+                  selectedFuseCode={modalSelectedFuseCode}
+                  matchedFuseCodes={matchedFuseCodes}
+                  hasActiveFilter={isFilteringFuses && modalFuseBox.id === activeBoxId}
+                  copiedCode={copiedCode}
+                  onSelectFuse={(fuse) => setSelectedFuseCode(fuse ? fuse.code : null)}
+                  onCopyCode={copyToClipboard}
+                  compactMaxHeight={false}
+                  zoomLevel={zoomLevel}
                 />
-              </div>
+              ) : (
+                <div className="flex items-center justify-center min-h-full">
+                  <img
+                    src={getAssetUrl(viewingSchemeBox.image)}
+                    alt={`Схема ${viewingSchemeBox.title}`}
+                    style={{ width: `${Math.round(540 * zoomLevel)}px`, maxWidth: 'none' }}
+                    className="rounded-xl shadow-2xl border border-slate-200 dark:border-dark-800 object-contain"
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

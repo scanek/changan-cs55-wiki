@@ -1,0 +1,26 @@
+{
+  "name": "Changan CS55 Plus / UNI-S Wiki",
+  "short_name": "CS55 Wiki",
+  "description": "Интерактивная база знаний, схемы предохранителей, артикулы, DTC и диагностика для Changan CS55 Plus и UNI-S",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f1217",
+  "theme_color": "#0284c7",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "./pwa-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./pwa-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

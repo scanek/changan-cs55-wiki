@@ -27,7 +27,7 @@ export const ARTICLES_DATABASE: WikiArticle[] = [
     "excerpt": "Полная подборка артикулов передней и задней подвески (CTR, OEM, KIA, Lemförder, Febest) с точными размерами в мм и количеством на авто, а также оригинальные номера и аналоги передних (ПТК) и задних (ЗТК) тормозных колодок.",
     "heroImage": "/images/articles/suspension-parts/front-suspension.webp",
     "sourceUrl": "",
-    "author": "Александр Щеголев (scanek)",
+    "author": "Сообщество Changan CS55 Plus / UNI-S",
     "icon": "Wrench",
     "tags": [
       "Подвеска",
